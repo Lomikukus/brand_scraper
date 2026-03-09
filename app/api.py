@@ -4,7 +4,7 @@ from pathlib import Path
 
 from flask import Flask, jsonify, request, send_from_directory
 
-from app.services.exporter import export_email_html
+from app.services.exporter import export_email_html, save_export_to_downloads
 from app.services.scraper import ScrapeFailure, scrape_styles
 
 
@@ -53,6 +53,17 @@ def create_app(dist_dir: Path) -> Flask:
 
         exported = export_email_html(html, css)
         return jsonify(exported)
+
+    @app.post("/api/export-email-save")
+    def export_email_save_endpoint():
+        payload = request.get_json(silent=True) or {}
+        html = payload.get("html") or ""
+        css = payload.get("css") or ""
+        if not isinstance(html, str) or not isinstance(css, str):
+            return jsonify({"error": {"code": "invalid_request", "message": "Fields 'html' and 'css' must be strings."}}), 400
+
+        saved = save_export_to_downloads(html, css)
+        return jsonify(saved)
 
     @app.get("/")
     def index():

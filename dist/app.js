@@ -155,7 +155,7 @@ async function exportEmail() {
       options: { tableSafe: true },
     };
 
-    const response = await fetch('/api/export-email', {
+    const response = await fetch('/api/export-email-save', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -166,17 +166,7 @@ async function exportEmail() {
       throw new Error(data?.error?.message || 'Export failed');
     }
 
-    const blob = new Blob([data.inlined_html], { type: 'text/html;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = data.filename || 'email-export.html';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-
-    setStatus('Export complete. File downloaded.');
+    setStatus(`Export complete. Saved: ${data.path || 'Downloads folder'}`);
   } catch (error) {
     setStatus(error.message || 'Export failed.', true);
   }

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from app.services.exporter import export_email_html
+from pathlib import Path
+
+from app.services.exporter import export_email_html, save_export_to_downloads
 
 
 
@@ -14,3 +16,16 @@ def test_export_email_returns_inlined_html():
     assert result["filename"].endswith(".html")
     assert "style=\"" in inlined
     assert "<style" not in inlined
+
+
+
+def test_save_export_to_downloads(monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    result = save_export_to_downloads("<p>Hello</p>", ".x { color: red; }")
+
+    assert result["saved"] == "true"
+    saved_path = Path(result["path"])
+    assert saved_path.exists()
+    assert saved_path.suffix == ".html"
+    assert saved_path.parent == (tmp_path / "Downloads")

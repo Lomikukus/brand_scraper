@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
 import re
 
 
@@ -47,6 +48,26 @@ def _inline_with_juice(html: str) -> str:
 
 
 
+def _ensure_html_filename(filename: str) -> str:
+    clean = (filename or "email-export.html").strip() or "email-export.html"
+    if not clean.lower().endswith(".html"):
+        clean = f"{clean}.html"
+    return clean
+
+
+
+def _unique_path(directory: Path, filename: str) -> Path:
+    base = Path(filename).stem
+    suffix = Path(filename).suffix or ".html"
+    candidate = directory / f"{base}{suffix}"
+    counter = 1
+    while candidate.exists():
+        candidate = directory / f"{base}-{counter}{suffix}"
+        counter += 1
+    return candidate
+
+
+
 def export_email_html(html: str, css: str) -> dict[str, str]:
     safe_html = html or ""
     safe_css = css or ""
@@ -58,3 +79,20 @@ def export_email_html(html: str, css: str) -> dict[str, str]:
 
     filename = f"email-export-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}.html"
     return {"inlined_html": inlined, "filename": filename}
+
+
+
+def save_export_to_downloads(html: str, css: str) -> dict[str, str]:
+    exported = export_email_html(html, css)
+    downloads_dir = Path.home() / "Downloads"
+    downloads_dir.mkdir(parents=True, exist_ok=True)
+
+    filename = _ensure_html_filename(exported["filename"])
+    target = _unique_path(downloads_dir, filename)
+    target.write_text(exported["inlined_html"], encoding="utf-8")
+
+    return {
+        "saved": "true",
+        "path": str(target),
+        "filename": target.name,
+    }

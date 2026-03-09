@@ -44,6 +44,23 @@ def test_export_endpoint(tmp_path):
 
 
 
+def test_export_save_endpoint(tmp_path, monkeypatch):
+    app = create_app(_make_dist(tmp_path))
+    client = app.test_client()
+
+    monkeypatch.setattr("app.api.save_export_to_downloads", lambda _html, _css: {"saved": "true", "path": "/tmp/x.html"})
+
+    res = client.post(
+        "/api/export-email-save",
+        json={"html": "<p class='a'>Hi</p>", "css": ".a{color:red;}"},
+    )
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data["saved"] == "true"
+    assert data["path"].endswith(".html")
+
+
+
 def test_scrape_endpoint_mocked(tmp_path, monkeypatch):
     app = create_app(_make_dist(tmp_path))
     client = app.test_client()
