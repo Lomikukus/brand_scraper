@@ -10,10 +10,33 @@ from app.services.scraper import (
     ScrapeFailure,
     cancel_scrape_session,
     capture_scrape_session,
+    scrape_session_status,
     scrape_styles,
     start_scrape_session,
 )
+from app.services.theme_library import apply_theme, delete_theme, list_themes, rename_theme, save_theme
 from app.utils.settings_store import get_settings, load_env_file, save_settings
+
+
+
+def _format_scrape_result(result: dict) -> dict:
+    theme = result["theme"]
+    return {
+        "colors": theme["palette"].get("all", []),
+        "fonts": theme["typography"].get("all", []),
+        "buttons": {
+            "primary": theme.get("buttonPrimary", {}),
+            "secondary": theme.get("buttonSecondary", {}),
+        },
+        "meta": result.get("meta", {}),
+        "warnings": result.get("warnings", []),
+        "theme": theme,
+        "confidence": result.get("confidence", 0.0),
+        "evidence": result.get("evidence", {"colors": [], "fonts": [], "buttons": [], "tokens": []}),
+        "engine_chain": result.get("engine_chain", []),
+        "raw_signals": result.get("raw_signals", {}),
+        "interaction_completed": result.get("interaction_completed", False),
+    }
 
 
 
@@ -34,31 +57,11 @@ def create_app(dist_dir: Path) -> Flask:
 
         try:
             result = scrape_styles(url)
-            if result.get("needs_interaction"):
-                return jsonify(result)
-
-            theme = result["theme"]
-            return jsonify(
-                {
-                    "colors": theme["palette"].get("all", []),
-                    "fonts": theme["typography"].get("all", []),
-                    "buttons": {
-                        "primary": theme.get("buttonPrimary", {}),
-                        "secondary": theme.get("buttonSecondary", {}),
-                    },
-                    "meta": result.get("meta", {}),
-                    "warnings": result.get("warnings", []),
-                    "theme": theme,
-                    "confidence": result.get("confidence", 0.0),
-                    "evidence": result.get("evidence", {"colors": [], "fonts": [], "buttons": [], "tokens": []}),
-                    "engine_chain": result.get("engine_chain", []),
-                    "raw_signals": result.get("raw_signals", {}),
-                }
-            )
+            return jsonify(result)
         except ScrapeFailure as exc:
             return jsonify({"error": {"code": exc.code, "message": exc.message}}), 422
         except Exception:
-            return jsonify({"error": {"code": "internal_error", "message": "Failed to scrape styles."}}), 500
+            return jsonify({"error": {"code": "internal_error", "message": "Failed to start scrape."}}), 500
 
     @app.post("/api/scrape-session/start")
     def scrape_session_start_endpoint():
@@ -73,6 +76,22 @@ def create_app(dist_dir: Path) -> Flask:
         except Exception:
             return jsonify({"error": {"code": "internal_error", "message": "Failed to start scrape session."}}), 500
 
+    @app.get("/api/scrape-session/status")
+    def scrape_session_status_endpoint():
+        session_id = (request.args.get("session_id") or "").strip()
+        if not session_id:
+            return jsonify({"error": {"code": "invalid_request", "message": "Query param 'session_id' is required."}}), 400
+
+        try:
+            status = scrape_session_status(session_id)
+            if "result" in status:
+                return jsonify({"state": status["state"], "result": _format_scrape_result(status["result"])})
+            return jsonify(status)
+        except ScrapeFailure as exc:
+            return jsonify({"error": {"code": exc.code, "message": exc.message}}), 422
+        except Exception:
+            return jsonify({"error": {"code": "internal_error", "message": "Failed to read scrape session status."}}), 500
+
     @app.post("/api/scrape-session/capture")
     def scrape_session_capture_endpoint():
         payload = request.get_json(silent=True) or {}
@@ -81,24 +100,7 @@ def create_app(dist_dir: Path) -> Flask:
             return jsonify({"error": {"code": "invalid_request", "message": "Field 'session_id' is required."}}), 400
         try:
             result = capture_scrape_session(session_id)
-            theme = result["theme"]
-            return jsonify(
-                {
-                    "colors": theme["palette"].get("all", []),
-                    "fonts": theme["typography"].get("all", []),
-                    "buttons": {
-                        "primary": theme.get("buttonPrimary", {}),
-                        "secondary": theme.get("buttonSecondary", {}),
-                    },
-                    "meta": result.get("meta", {}),
-                    "warnings": result.get("warnings", []),
-                    "theme": theme,
-                    "confidence": result.get("confidence", 0.0),
-                    "evidence": result.get("evidence", {"colors": [], "fonts": [], "buttons": [], "tokens": []}),
-                    "engine_chain": result.get("engine_chain", []),
-                    "raw_signals": result.get("raw_signals", {}),
-                }
-            )
+            return jsonify(_format_scrape_result(result))
         except ScrapeFailure as exc:
             return jsonify({"error": {"code": exc.code, "message": exc.message}}), 422
         except Exception:
@@ -157,6 +159,51 @@ def create_app(dist_dir: Path) -> Flask:
         }
         result = prompt_edit_email_with_ai(context, prompt)
         return jsonify(result)
+
+    @app.get("/api/themes")
+    def themes_list_endpoint():
+        return jsonify({"themes": list_themes()})
+
+    @app.post("/api/themes")
+    def themes_save_endpoint():
+        payload = request.get_json(silent=True) or {}
+        name = payload.get("name")
+        theme = payload.get("theme")
+        metadata = payload.get("metadata", {})
+        if not isinstance(name, str) or not isinstance(theme, dict):
+            return jsonify({"error": {"code": "invalid_request", "message": "Fields 'name' and 'theme' are required."}}), 400
+        item = save_theme(name=name, theme=theme, metadata=metadata if isinstance(metadata, dict) else {})
+        return jsonify(item)
+
+    @app.post("/api/themes/apply")
+    def themes_apply_endpoint():
+        payload = request.get_json(silent=True) or {}
+        theme_id = payload.get("id")
+        if not isinstance(theme_id, str):
+            return jsonify({"error": {"code": "invalid_request", "message": "Field 'id' is required."}}), 400
+        item = apply_theme(theme_id)
+        if not item:
+            return jsonify({"error": {"code": "not_found", "message": "Theme not found."}}), 404
+        return jsonify(item)
+
+    @app.post("/api/themes/rename")
+    def themes_rename_endpoint():
+        payload = request.get_json(silent=True) or {}
+        theme_id = payload.get("id")
+        name = payload.get("name")
+        if not isinstance(theme_id, str) or not isinstance(name, str):
+            return jsonify({"error": {"code": "invalid_request", "message": "Fields 'id' and 'name' are required."}}), 400
+        ok = rename_theme(theme_id, name)
+        return jsonify({"renamed": ok})
+
+    @app.post("/api/themes/delete")
+    def themes_delete_endpoint():
+        payload = request.get_json(silent=True) or {}
+        theme_id = payload.get("id")
+        if not isinstance(theme_id, str):
+            return jsonify({"error": {"code": "invalid_request", "message": "Field 'id' is required."}}), 400
+        ok = delete_theme(theme_id)
+        return jsonify({"deleted": ok})
 
     @app.post("/api/export-email")
     def export_email_endpoint():

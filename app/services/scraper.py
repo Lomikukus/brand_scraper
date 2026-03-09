@@ -109,81 +109,6 @@ def _extract_button_from_inline_style(style: str) -> dict[str, str]:
     }
 
 
-def _extract_signals_from_page(page: Any) -> dict[str, Any]:
-    script = """
-    () => {
-      const toHex = (color) => {
-        if (!color) return '';
-        if (color.startsWith('#')) return color;
-        const m = color.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/i);
-        if (!m) return '';
-        return '#' + [m[1], m[2], m[3]].map(v => Number(v).toString(16).padStart(2, '0')).join('').toUpperCase();
-      };
-
-      const colors = [];
-      const fonts = [];
-      const buttons = [];
-      const elements = Array.from(document.querySelectorAll('*')).slice(0, 1500);
-      for (const el of elements) {
-        const cs = window.getComputedStyle(el);
-        const rect = el.getBoundingClientRect();
-        const aboveFold = rect.top <= window.innerHeight;
-        const weight = aboveFold ? 3 : 1;
-        const bg = toHex(cs.backgroundColor);
-        const fg = toHex(cs.color);
-        for (let i = 0; i < weight; i++) {
-          if (bg) colors.push(bg);
-          if (fg) colors.push(fg);
-          if (cs.fontFamily) fonts.push(cs.fontFamily);
-        }
-      }
-
-      const cta = document.querySelectorAll("button, a[role='button'], a.btn, a.button, input[type='button']");
-      Array.from(cta).slice(0, 10).forEach((btn) => {
-        const bs = window.getComputedStyle(btn);
-        buttons.push({
-          background: toHex(bs.backgroundColor) || bs.backgroundColor,
-          textColor: toHex(bs.color) || bs.color,
-          borderRadius: bs.borderRadius,
-          padding: bs.padding,
-          border: bs.border,
-          area: Math.max(1, btn.getBoundingClientRect().width * btn.getBoundingClientRect().height),
-        });
-      });
-
-      const tokens = [];
-      try {
-        const rootStyle = window.getComputedStyle(document.documentElement);
-        for (let i = 0; i < rootStyle.length; i++) {
-          const key = rootStyle[i];
-          if (key.startsWith('--')) {
-            const val = rootStyle.getPropertyValue(key).trim();
-            if (val && (val.includes('#') || val.includes('rgb'))) {
-              tokens.push({name: key.slice(2), value: val});
-            }
-          }
-        }
-      } catch(e) {}
-
-      return { colors, fonts, buttons, tokens };
-    }
-    """
-
-    result = page.evaluate(script)
-    if not isinstance(result, dict):
-        raise ScrapeFailure("playwright_error", "Playwright returned invalid extraction payload.")
-
-    return {
-        "engine": "playwright",
-        "colors": result.get("colors", []),
-        "fonts": result.get("fonts", []),
-        "buttons": result.get("buttons", []),
-        "tokens": result.get("tokens", []),
-        "meta_colors": [],
-        "favicon": None,
-    }
-
-
 def _extract_static_signals(url: str, timeout_s: int = 12) -> dict[str, Any]:
     headers = {
         "User-Agent": (
@@ -272,47 +197,14 @@ def _extract_static_signals(url: str, timeout_s: int = 12) -> dict[str, Any]:
     }
 
 
-def _playwright_signals(url: str, timeout_ms: int = 15000, headless: bool = True) -> dict[str, Any]:
-    from playwright.sync_api import Error as PlaywrightError
-    from playwright.sync_api import sync_playwright
-
-    try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=headless, args=["--disable-blink-features=AutomationControlled"])
-            page = browser.new_page(
-                user_agent=(
-                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/122.0.0.0 Safari/537.36"
-                ),
-                viewport={"width": 1440, "height": 900},
-            )
-            page.goto(url, wait_until="networkidle", timeout=timeout_ms)
-            page.wait_for_timeout(900)
-            result = _extract_signals_from_page(page)
-            browser.close()
-            return result
-    except PlaywrightError as exc:
-        msg = str(exc).lower()
-        if "executable doesn't exist" in msg or "browser has not been found" in msg:
-            raise ScrapeFailure("browser_missing", "Playwright Chromium is not installed.") from exc
-        if "timeout" in msg:
-            raise ScrapeFailure("timeout", "The page timed out during JS rendering.") from exc
-        if "net::" in msg or "dns" in msg:
-            raise ScrapeFailure("network_error", "Unable to reach target URL.") from exc
-        if "blocked" in msg or "forbidden" in msg or "challenge" in msg:
-            raise ScrapeFailure("blocked", "The target appears to block browser automation.") from exc
-        raise ScrapeFailure("playwright_error", "Browser-based style extraction failed.") from exc
-
-
-def _merge_signals(playwright: dict[str, Any] | None, static: dict[str, Any] | None) -> dict[str, Any]:
+def _merge_signals(headed: dict[str, Any] | None, static: dict[str, Any] | None) -> dict[str, Any]:
     colors: list[str] = []
     fonts: list[str] = []
     buttons: list[dict[str, str]] = []
     tokens: list[dict[str, str]] = []
     meta_colors: list[str] = []
 
-    for source in [playwright, static]:
+    for source in [headed, static]:
         if not source:
             continue
         colors.extend(source.get("colors", []))
@@ -390,8 +282,8 @@ def _build_base_theme(url: str, raw_signals: dict[str, Any]) -> dict[str, Any]:
 
 def _calculate_confidence(raw_signals: dict[str, Any], engine_chain: list[str]) -> float:
     score = 0.35
-    if "playwright" in engine_chain:
-        score += 0.2
+    if "playwright_headed" in engine_chain:
+        score += 0.25
     color_count = len(raw_signals.get("colors", []))
     font_count = len(raw_signals.get("fonts", []))
     button_count = len(raw_signals.get("buttons", []))
@@ -420,12 +312,12 @@ def _quality_gate(raw_signals: dict[str, Any], confidence: float) -> tuple[bool,
 def _compose_result(
     *,
     url: str,
-    playwright_data: dict[str, Any] | None,
+    headed_data: dict[str, Any] | None,
     static_data: dict[str, Any] | None,
     warnings: list[str],
     engine_chain: list[str],
 ) -> dict[str, Any]:
-    if not playwright_data and not static_data:
+    if not headed_data and not static_data:
         theme = _default_theme(url)
         theme["sourceMeta"]["warnings"] = warnings
         return {
@@ -438,7 +330,7 @@ def _compose_result(
             "raw_signals": {"colors": [], "fonts": [], "buttons": [], "tokens": [], "meta_colors": []},
         }
 
-    raw_signals = _merge_signals(playwright_data, static_data)
+    raw_signals = _merge_signals(headed_data, static_data)
     base_theme = _build_base_theme(url, raw_signals)
 
     ai_refined = refine_theme_with_ai(raw_signals, base_theme)
@@ -487,36 +379,68 @@ def start_scrape_session(url: str) -> dict[str, Any]:
     return SESSION_MANAGER.start(url)
 
 
-def capture_scrape_session(session_id: str) -> dict[str, Any]:
-    entry = SESSION_MANAGER.get(session_id)
-    if not entry:
+def scrape_session_status(session_id: str) -> dict[str, Any]:
+    status = SESSION_MANAGER.status(session_id)
+    if not status.get("ok") and status.get("error") == "session_not_found":
         raise ScrapeFailure("session_not_found", "Scrape session not found or already closed.")
 
-    warnings: list[str] = []
-    engine_chain: list[str] = []
+    consumed = SESSION_MANAGER.consume_if_done(session_id)
+    if consumed is not None:
+        if not consumed.get("ok"):
+            raise ScrapeFailure("capture_failed", consumed.get("error", "Session failed."))
 
-    try:
-        entry.page.wait_for_timeout(800)
-        headed_signals = _extract_signals_from_page(entry.page)
-        engine_chain.append("playwright_headed")
-    except Exception as exc:
-        raise ScrapeFailure("capture_failed", f"Headed capture failed: {exc}") from exc
+        headed_signals = consumed["result"]
+        url = headed_signals.get("page_url", "https://captured.local")
+        warnings: list[str] = []
+        static_data: dict[str, Any] | None = None
+        try:
+            if _is_valid_url(url):
+                static_data = _extract_static_signals(url)
+        except ScrapeFailure:
+            static_data = None
 
+        result = _compose_result(
+            url=url,
+            headed_data=headed_signals,
+            static_data=static_data,
+            warnings=warnings,
+            engine_chain=["playwright_headed"],
+        )
+        result["interaction_completed"] = True
+        return {"state": consumed.get("state", "captured"), "result": result}
+
+    return {
+        "state": status.get("state", "loading"),
+        "reason": status.get("reason", ""),
+        "instructions": status.get("instructions", ""),
+        "error": status.get("error"),
+    }
+
+
+def capture_scrape_session(session_id: str) -> dict[str, Any]:
+    capture = SESSION_MANAGER.capture(session_id)
+    if not capture.get("ok"):
+        raise ScrapeFailure("capture_failed", capture.get("error", "Could not capture session."))
+
+    consumed = SESSION_MANAGER.consume_if_done(session_id)
+    if consumed is None or not consumed.get("ok"):
+        raise ScrapeFailure("capture_failed", "Session finished without capture payload.")
+
+    headed_signals = consumed["result"]
+    url = headed_signals.get("page_url", "https://captured.local")
     static_data: dict[str, Any] | None = None
     try:
-        static_data = _extract_static_signals(entry.page.url)
-        engine_chain.append("requests_bs4")
-    except ScrapeFailure as exc:
-        warnings.append(f"HTTP fallback failed ({exc.code}): {exc.message}")
-
-    SESSION_MANAGER.close(session_id)
+        if _is_valid_url(url):
+            static_data = _extract_static_signals(url)
+    except ScrapeFailure:
+        static_data = None
 
     result = _compose_result(
-        url=entry.page.url,
-        playwright_data=headed_signals,
+        url=url,
+        headed_data=headed_signals,
         static_data=static_data,
-        warnings=warnings,
-        engine_chain=engine_chain,
+        warnings=[],
+        engine_chain=["playwright_headed"],
     )
     result["interaction_completed"] = True
     return result
@@ -530,56 +454,13 @@ def scrape_styles(url: str) -> dict[str, Any]:
     if not _is_valid_url(url):
         raise ScrapeFailure("invalid_url", "Please provide a valid HTTP/HTTPS URL.")
 
-    warnings: list[str] = []
-    engine_chain: list[str] = []
-
-    playwright_data: dict[str, Any] | None = None
-    static_data: dict[str, Any] | None = None
-
-    blocked_or_failed = False
-    try:
-        playwright_data = _playwright_signals(url, headless=True)
-        engine_chain.append("playwright")
-    except ScrapeFailure as exc:
-        blocked_or_failed = True
-        warnings.append("Headless extraction failed; evaluating headed fallback.")
-        warnings.append(f"Playwright error ({exc.code}): {exc.message}")
-
-    try:
-        static_data = _extract_static_signals(url)
-        engine_chain.append("requests_bs4")
-    except ScrapeFailure as exc:
-        warnings.append(f"HTTP fallback failed ({exc.code}): {exc.message}")
-
-    result = _compose_result(
-        url=url,
-        playwright_data=playwright_data,
-        static_data=static_data,
-        warnings=warnings,
-        engine_chain=engine_chain,
-    )
-
-    good_quality, reasons = _quality_gate(result.get("raw_signals", {}), float(result.get("confidence", 0.0)))
-    if good_quality and not blocked_or_failed:
-        return result
-
-    if blocked_or_failed or not good_quality:
-        try:
-            session = start_scrape_session(url)
-            return {
-                "needs_interaction": True,
-                "session_id": session["session_id"],
-                "mode": session["mode"],
-                "reason": ",".join(reasons) if reasons else "blocked_or_failed",
-                "next_action": "Complete headed capture after solving login/challenge.",
-                "instructions": session["instructions"],
-                "warnings": result.get("warnings", []),
-            }
-        except ScrapeFailure as exc:
-            result["warnings"] = [*result.get("warnings", []), f"Headed fallback unavailable ({exc.code}): {exc.message}"]
-            return result
-        except Exception as exc:
-            result["warnings"] = [*result.get("warnings", []), f"Headed fallback unavailable: {exc}"]
-            return result
-
-    return result
+    session = start_scrape_session(url)
+    return {
+        "needs_interaction": True,
+        "session_id": session["session_id"],
+        "mode": session["mode"],
+        "reason": "headed_first",
+        "next_action": "Wait for auto-capture or click Complete Capture after login/challenge.",
+        "instructions": session["instructions"],
+        "warnings": [],
+    }

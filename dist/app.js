@@ -1,12 +1,14 @@
 let editor;
 let latestTheme = null;
 let pendingSessionId = null;
+let pollTimer = null;
 
 const statusEl = document.getElementById('status');
 const previewEl = document.getElementById('theme-preview');
 const paletteEl = document.getElementById('palette');
 const blockListEl = document.getElementById('block-list');
 const captureHintEl = document.getElementById('capture-hint');
+const themesListEl = document.getElementById('themes-list');
 
 const QUICK_BLOCKS = [
   { label: 'Heading', content: '<h2 style="margin:0 0 12px;">New section title</h2>' },
@@ -44,13 +46,78 @@ function setStatus(message, isError = false) {
 
 function setPendingCapture(sessionId, instructions = '') {
   pendingSessionId = sessionId;
-  const captureBtn = document.getElementById('capture-btn');
-  const cancelBtn = document.getElementById('cancel-capture-btn');
-  captureBtn.disabled = !sessionId;
-  cancelBtn.disabled = !sessionId;
+  document.getElementById('capture-btn').disabled = !sessionId;
+  document.getElementById('cancel-capture-btn').disabled = !sessionId;
   captureHintEl.textContent = sessionId
-    ? `Pending session ${sessionId.slice(0, 8)}... ${instructions}`
+    ? `Session ${sessionId.slice(0, 8)}... ${instructions}`
     : 'No pending headed session.';
+}
+
+function applyScrapeResult(data) {
+  latestTheme = data.theme;
+  previewEl.textContent = JSON.stringify(
+    {
+      confidence: data.confidence,
+      engine_chain: data.engine_chain,
+      evidence: data.evidence,
+      theme: data.theme,
+    },
+    null,
+    2
+  );
+  renderPalette(data.colors || []);
+
+  const warningText = (data.warnings || []).join(' | ');
+  const confidenceText = typeof data.confidence === 'number' ? `confidence ${(data.confidence * 100).toFixed(0)}%` : '';
+  setStatus(
+    warningText
+      ? `Theme loaded (${confidenceText}) with warnings: ${warningText}`
+      : `Theme loaded (${confidenceText}).`
+  );
+}
+
+function startStatusPolling() {
+  if (!pendingSessionId) return;
+  if (pollTimer) {
+    clearInterval(pollTimer);
+  }
+
+  pollTimer = setInterval(async () => {
+    if (!pendingSessionId) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+      return;
+    }
+
+    try {
+      const response = await fetch(`/api/scrape-session/status?session_id=${encodeURIComponent(pendingSessionId)}`);
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.error?.message || 'status check failed');
+      }
+
+      if (data.result) {
+        setPendingCapture(null);
+        applyScrapeResult(data.result);
+        clearInterval(pollTimer);
+        pollTimer = null;
+        return;
+      }
+
+      if (data.state === 'awaiting_user') {
+        captureHintEl.textContent = `Awaiting user action: ${data.instructions || 'Complete challenge/login then capture.'}`;
+      } else if (data.state === 'loading') {
+        captureHintEl.textContent = `Loading: ${data.instructions || 'Waiting for stable page...'}`;
+      } else if (data.state === 'failed') {
+        setStatus(`Headed capture failed: ${data.error || data.reason || 'unknown error'}`, true);
+        setPendingCapture(null);
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    } catch (error) {
+      setStatus(`Status polling failed: ${error.message || 'unknown error'}`, true);
+    }
+  }, 1200);
 }
 
 function settingsPayloadFromForm() {
@@ -164,27 +231,110 @@ function applyTheme(theme) {
   document.documentElement.style.setProperty('--primary', theme.palette.primary);
 }
 
-function applyScrapeResult(data) {
-  latestTheme = data.theme;
-  previewEl.textContent = JSON.stringify(
-    {
-      confidence: data.confidence,
-      engine_chain: data.engine_chain,
-      evidence: data.evidence,
-      theme: data.theme,
-    },
-    null,
-    2
-  );
-  renderPalette(data.colors || []);
+async function loadThemes() {
+  try {
+    const response = await fetch('/api/themes');
+    const data = await response.json();
+    const themes = Array.isArray(data.themes) ? data.themes : [];
 
-  const warningText = (data.warnings || []).join(' | ');
-  const confidenceText = typeof data.confidence === 'number' ? `confidence ${(data.confidence * 100).toFixed(0)}%` : '';
-  setStatus(
-    warningText
-      ? `Theme loaded (${confidenceText}) with warnings: ${warningText}`
-      : `Theme loaded (${confidenceText}).`
-  );
+    themesListEl.innerHTML = '';
+    themes.forEach((item) => {
+      const row = document.createElement('div');
+      row.className = 'theme-item';
+      row.innerHTML = `<strong>${item.name}</strong>`;
+
+      const applyBtn = document.createElement('button');
+      applyBtn.className = 'btn ghost tiny';
+      applyBtn.textContent = 'Apply';
+      applyBtn.addEventListener('click', async () => {
+        const res = await fetch('/api/themes/apply', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: item.id }),
+        });
+        const payload = await res.json();
+        if (!res.ok) {
+          setStatus(payload?.error?.message || 'Failed to apply theme.', true);
+          return;
+        }
+        latestTheme = payload.theme;
+        renderPalette(payload.theme?.palette?.all || []);
+        previewEl.textContent = JSON.stringify(payload.theme, null, 2);
+        setStatus(`Applied saved theme: ${payload.name}`);
+      });
+
+      const renameBtn = document.createElement('button');
+      renameBtn.className = 'btn ghost tiny';
+      renameBtn.textContent = 'Rename';
+      renameBtn.addEventListener('click', async () => {
+        const name = window.prompt('New theme name:', item.name);
+        if (!name) return;
+        await fetch('/api/themes/rename', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: item.id, name }),
+        });
+        loadThemes();
+      });
+
+      const deleteBtn = document.createElement('button');
+      deleteBtn.className = 'btn ghost tiny';
+      deleteBtn.textContent = 'Delete';
+      deleteBtn.addEventListener('click', async () => {
+        await fetch('/api/themes/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: item.id }),
+        });
+        loadThemes();
+      });
+
+      const actions = document.createElement('div');
+      actions.className = 'theme-item-actions';
+      actions.appendChild(applyBtn);
+      actions.appendChild(renameBtn);
+      actions.appendChild(deleteBtn);
+
+      row.appendChild(actions);
+      themesListEl.appendChild(row);
+    });
+  } catch (error) {
+    setStatus(`Failed to load themes: ${error.message || 'unknown error'}`, true);
+  }
+}
+
+async function saveCurrentThemeToLibrary() {
+  if (!latestTheme) {
+    setStatus('No theme available yet. Scrape first.', true);
+    return;
+  }
+
+  const name = document.getElementById('theme-name-input').value.trim() || 'Untitled Theme';
+  const payload = {
+    name,
+    theme: latestTheme,
+    metadata: {
+      source_url: latestTheme?.sourceMeta?.url || '',
+      confidence: latestTheme?.sourceMeta?.confidence || null,
+      engine: latestTheme?.sourceMeta?.engine || 'unknown',
+    },
+  };
+
+  try {
+    const response = await fetch('/api/themes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      throw new Error(data?.error?.message || 'Failed to save theme');
+    }
+    setStatus(`Saved theme: ${data.name}`);
+    loadThemes();
+  } catch (error) {
+    setStatus(error.message || 'Failed to save theme.', true);
+  }
 }
 
 async function scrapeStyles() {
@@ -194,7 +344,7 @@ async function scrapeStyles() {
     return;
   }
 
-  setStatus('Scraping styles...');
+  setStatus('Starting headed scrape...');
 
   try {
     const response = await fetch('/api/scrape-styles', {
@@ -210,7 +360,8 @@ async function scrapeStyles() {
 
     if (data.needs_interaction) {
       setPendingCapture(data.session_id, data.instructions || data.next_action || 'Browser opened.');
-      setStatus('Headed capture started. Complete challenge/login in Chromium, then click Complete Capture.');
+      setStatus('Chromium opened. Waiting for auto-capture or your manual completion.');
+      startStatusPolling();
       return;
     }
 
@@ -241,6 +392,10 @@ async function completeHeadedCapture() {
     }
 
     setPendingCapture(null);
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
     applyScrapeResult(data);
   } catch (error) {
     setStatus(error.message || 'Headed capture failed.', true);
@@ -257,6 +412,10 @@ async function cancelHeadedCapture() {
     });
   } catch (_err) {
     // no-op
+  }
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
   }
   setPendingCapture(null);
   setStatus('Headed capture cancelled.');
@@ -367,6 +526,8 @@ window.addEventListener('DOMContentLoaded', () => {
   renderQuickBlocks();
   setPendingCapture(null);
   loadSettings();
+  loadThemes();
+
   document.getElementById('scrape-btn').addEventListener('click', scrapeStyles);
   document.getElementById('apply-btn').addEventListener('click', () => {
     if (!latestTheme) {
@@ -378,6 +539,7 @@ window.addEventListener('DOMContentLoaded', () => {
   });
   document.getElementById('capture-btn').addEventListener('click', completeHeadedCapture);
   document.getElementById('cancel-capture-btn').addEventListener('click', cancelHeadedCapture);
+  document.getElementById('save-theme-btn').addEventListener('click', saveCurrentThemeToLibrary);
   document.getElementById('prompt-btn').addEventListener('click', applyPromptEdit);
   document.getElementById('export-btn').addEventListener('click', exportEmail);
   document.getElementById('save-settings-btn').addEventListener('click', saveSettings);

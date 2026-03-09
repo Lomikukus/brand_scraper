@@ -24,18 +24,25 @@
             <button id="scrape-btn" class="btn primary">Scrape Styles</button>
             <button id="apply-btn" class="btn ghost">Apply Theme</button>
           </div>
-
           <div id="status" class="status">Ready.</div>
         </div>
 
         <div class="panel-card">
           <h2>Headed Capture</h2>
-          <p>If scraping is blocked, complete verification/login in opened Chromium and click capture.</p>
+          <p>If a challenge appears in Chromium, solve it and then continue capture.</p>
           <div class="button-row">
             <button id="capture-btn" class="btn ghost" disabled>Complete Capture</button>
             <button id="cancel-capture-btn" class="btn ghost" disabled>Cancel</button>
           </div>
           <div id="capture-hint" class="status">No pending headed session.</div>
+        </div>
+
+        <div class="panel-card">
+          <h2>Style Library</h2>
+          <label for="theme-name-input">Theme Name</label>
+          <input id="theme-name-input" type="text" placeholder="IBM Brand" />
+          <button id="save-theme-btn" class="btn ghost prompt-btn">Save Current Theme</button>
+          <div id="themes-list" class="themes-list"></div>
         </div>
 
         <div class="panel-card">
