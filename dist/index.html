@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AI-Powered HTML Email Builder</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700&display=swap" rel="stylesheet" />
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/grapesjs@0.21.9/dist/css/grapes.min.css"
+    />
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/grapesjs-preset-newsletter@1.0.2/dist/grapesjs-preset-newsletter.css"
+    />
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <header class="titlebar">
+      <div class="titlebar-brand">AI Email Builder</div>
+      <div class="titlebar-actions">
+        <button id="window-resize-btn" class="title-btn" title="Toggle maximized">▢</button>
+        <button id="window-fullscreen-btn" class="title-btn" title="Toggle fullscreen">⛶</button>
+        <button id="window-close-btn" class="title-btn danger" title="Close app">✕</button>
+      </div>
+    </header>
+
+    <div class="app-shell">
+      <aside class="left-panel">
+        <div class="panel-card">
+          <h1>Email Builder</h1>
+          <p>Scrape brand styles and build responsive HTML emails.</p>
+
+          <label for="url-input">Target URL</label>
+          <input id="url-input" type="url" placeholder="https://apple.com" />
+          <div class="button-row">
+            <button id="scrape-btn" class="btn primary">Scrape Styles</button>
+            <button id="apply-btn" class="btn ghost">Apply Theme</button>
+          </div>
+
+          <div id="status" class="status">Ready.</div>
+        </div>
+
+        <div class="panel-card">
+          <h2>Add Elements</h2>
+          <p>Click any block to insert it into the email canvas.</p>
+          <div id="block-list" class="block-list"></div>
+        </div>
+
+        <div class="panel-card">
+          <h2>Theme Snapshot</h2>
+          <div id="palette" class="palette"></div>
+          <pre id="theme-preview" class="preview"></pre>
+        </div>
+
+        <div class="panel-card">
+          <h2>Export</h2>
+          <button id="export-btn" class="btn success">Export Inlined HTML</button>
+        </div>
+      </aside>
+
+      <main class="builder-panel">
+        <div id="gjs"></div>
+      </main>
+    </div>
+
+    <script src="https://unpkg.com/grapesjs@0.21.9"></script>
+    <script src="https://unpkg.com/grapesjs-preset-newsletter@1.0.2"></script>
+    <script src="/app.js" defer></script>
+  </body>
+</html>

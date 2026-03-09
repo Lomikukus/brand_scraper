@@ -1,0 +1,81 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import platform
+import subprocess
+import sys
+
+
+ROOT = Path(__file__).resolve().parent
+DIST_DIR = ROOT / "dist"
+BROWSERS_DIR = ROOT / "playwright-browsers"
+
+
+def _add_data_arg(src: Path, dst: str) -> str:
+    sep = ";" if os.name == "nt" else ":"
+    return f"{src}{sep}{dst}"
+
+
+
+def run_build() -> None:
+    if not DIST_DIR.exists():
+        raise SystemExit("Missing dist folder. Build frontend assets first.")
+
+    env = os.environ.copy()
+    env["PLAYWRIGHT_BROWSERS_PATH"] = str(BROWSERS_DIR)
+
+    subprocess.run(
+        [sys.executable, "-m", "playwright", "install", "chromium"],
+        check=True,
+        cwd=ROOT,
+        env=env,
+    )
+
+    cmd = [
+        sys.executable,
+        "-m",
+        "PyInstaller",
+        "main.py",
+        "--noconfirm",
+        "--clean",
+        "--onefile",
+        "--windowed",
+        "--name",
+        "ai_email_builder",
+        "--distpath",
+        "release",
+        "--workpath",
+        "build",
+        "--specpath",
+        "build",
+        "--collect-all",
+        "playwright",
+        "--collect-all",
+        "webview",
+        "--add-data",
+        _add_data_arg(DIST_DIR, "dist"),
+        "--add-data",
+        _add_data_arg(BROWSERS_DIR, "playwright-browsers"),
+        "--hidden-import",
+        "waitress",
+        "--hidden-import",
+        "app.api",
+        "--hidden-import",
+        "app.services.scraper",
+        "--hidden-import",
+        "app.services.exporter",
+    ]
+
+    icon_ico = ROOT / "assets" / "app.ico"
+    icon_icns = ROOT / "assets" / "app.icns"
+    if platform.system() == "Windows" and icon_ico.exists():
+        cmd.extend(["--icon", str(icon_ico)])
+    if platform.system() == "Darwin" and icon_icns.exists():
+        cmd.extend(["--icon", str(icon_icns)])
+
+    subprocess.run(cmd, check=True, cwd=ROOT, env=env)
+
+
+if __name__ == "__main__":
+    run_build()
