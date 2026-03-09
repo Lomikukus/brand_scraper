@@ -19,52 +19,10 @@ body {
   background: radial-gradient(circle at top right, #e0ecff, #f4f6f9 40%, #eef2f8);
 }
 
-.titlebar {
-  height: 44px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 12px;
-  background: linear-gradient(90deg, #0f172a, #1e293b);
-  color: #e2e8f0;
-}
-
-.titlebar-brand {
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-}
-
-.titlebar-actions {
-  display: flex;
-  gap: 6px;
-}
-
-.title-btn {
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  background: rgba(255, 255, 255, 0.1);
-  color: #e2e8f0;
-  border-radius: 8px;
-  width: 30px;
-  height: 28px;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.title-btn.danger:hover {
-  background: #ef4444;
-  border-color: #ef4444;
-  color: #fff;
-}
-
-.title-btn:hover {
-  background: rgba(255, 255, 255, 0.2);
-}
-
 .app-shell {
   display: grid;
   grid-template-columns: 360px 1fr;
-  height: calc(100vh - 44px);
+  height: 100vh;
   gap: 12px;
   padding: 12px;
 }
@@ -208,7 +166,7 @@ input {
   .app-shell {
     grid-template-columns: 1fr;
     height: auto;
-    min-height: calc(100vh - 44px);
+    min-height: 100vh;
   }
 
   .builder-panel {

@@ -7,7 +7,6 @@ import webview
 from app.api import create_app
 from app.server import BackgroundWaitress
 from app.utils.paths import resource_path
-from app.window_api import DesktopWindowAPI
 
 
 
@@ -20,19 +19,16 @@ def main() -> None:
     app = create_app(dist_dir)
     server = BackgroundWaitress(app)
     port = server.start()
-    window_api = DesktopWindowAPI()
 
-    window = webview.create_window(
+    webview.create_window(
         title="AI-Powered HTML Email Builder",
         url=f"http://127.0.0.1:{port}",
-        js_api=window_api,
-        frameless=True,
+        frameless=False,
         width=1366,
         height=860,
         min_size=(980, 640),
         text_select=True,
     )
-    window_api.bind_window(window)
 
     try:
         webview.start(debug=False)

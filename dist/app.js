@@ -52,24 +52,6 @@ function setStatus(message, isError = false) {
   statusEl.style.color = isError ? '#8b1d2c' : '#2f3d57';
 }
 
-function callDesktopAction(actionName) {
-  if (window.pywebview && window.pywebview.api && typeof window.pywebview.api[actionName] === 'function') {
-    window.pywebview.api[actionName]();
-    return;
-  }
-  setStatus('Desktop window controls are available only in the app shell.', true);
-}
-
-function bindDesktopControls() {
-  const closeBtn = document.getElementById('window-close-btn');
-  const resizeBtn = document.getElementById('window-resize-btn');
-  const fullscreenBtn = document.getElementById('window-fullscreen-btn');
-
-  closeBtn.addEventListener('click', () => callDesktopAction('close_window'));
-  resizeBtn.addEventListener('click', () => callDesktopAction('toggle_maximized'));
-  fullscreenBtn.addEventListener('click', () => callDesktopAction('toggle_fullscreen'));
-}
-
 function renderQuickBlocks() {
   blockListEl.innerHTML = '';
   QUICK_BLOCKS.forEach((block) => {
@@ -231,7 +213,6 @@ function initBuilder() {
 }
 
 window.addEventListener('DOMContentLoaded', () => {
-  bindDesktopControls();
   initBuilder();
   renderQuickBlocks();
   document.getElementById('scrape-btn').addEventListener('click', scrapeStyles);
