@@ -7,14 +7,8 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700&display=swap" rel="stylesheet" />
-    <link
-      rel="stylesheet"
-      href="https://unpkg.com/grapesjs@0.21.9/dist/css/grapes.min.css"
-    />
-    <link
-      rel="stylesheet"
-      href="https://unpkg.com/grapesjs-preset-newsletter@1.0.2/dist/grapesjs-preset-newsletter.css"
-    />
+    <link rel="stylesheet" href="https://unpkg.com/grapesjs@0.21.9/dist/css/grapes.min.css" />
+    <link rel="stylesheet" href="https://unpkg.com/grapesjs-preset-newsletter@1.0.2/dist/grapesjs-preset-newsletter.css" />
     <link rel="stylesheet" href="/app.css" />
   </head>
   <body>
@@ -35,9 +29,54 @@
         </div>
 
         <div class="panel-card">
+          <h2>Headed Capture</h2>
+          <p>If scraping is blocked, complete verification/login in opened Chromium and click capture.</p>
+          <div class="button-row">
+            <button id="capture-btn" class="btn ghost" disabled>Complete Capture</button>
+            <button id="cancel-capture-btn" class="btn ghost" disabled>Cancel</button>
+          </div>
+          <div id="capture-hint" class="status">No pending headed session.</div>
+        </div>
+
+        <div class="panel-card">
           <h2>Add Elements</h2>
           <p>Click any block to insert it into the email canvas.</p>
           <div id="block-list" class="block-list"></div>
+        </div>
+
+        <div class="panel-card">
+          <h2>Settings</h2>
+          <p>Configure AI providers and save to local <code>.env</code>.</p>
+          <label for="ai-provider">AI Provider</label>
+          <select id="ai-provider">
+            <option value="off">Off</option>
+            <option value="cloud">Cloud (OpenRouter)</option>
+            <option value="ollama">Ollama (Local)</option>
+          </select>
+
+          <label for="cloud-api-key">Cloud API Key</label>
+          <input id="cloud-api-key" type="password" placeholder="sk-or-..." />
+
+          <label for="cloud-base-url">Cloud Base URL</label>
+          <input id="cloud-base-url" type="text" placeholder="https://openrouter.ai/api/v1" />
+
+          <label for="cloud-model">Cloud Model</label>
+          <input id="cloud-model" type="text" placeholder="openai/gpt-4.1-mini" />
+
+          <label for="ollama-base-url">Ollama Base URL</label>
+          <input id="ollama-base-url" type="text" placeholder="http://127.0.0.1:11434" />
+
+          <label for="ollama-model">Ollama Model</label>
+          <input id="ollama-model" type="text" placeholder="llama3.1" />
+
+          <button id="save-settings-btn" class="btn ghost prompt-btn">Save Settings</button>
+        </div>
+
+        <div class="panel-card">
+          <h2>Prompt Edit</h2>
+          <label for="prompt-input">Instruction</label>
+          <textarea id="prompt-input" rows="4" placeholder="Make this shorter and add two CTA buttons."></textarea>
+          <button id="prompt-btn" class="btn ghost prompt-btn">Apply Prompt</button>
         </div>
 
         <div class="panel-card">

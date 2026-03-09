@@ -1,32 +1,22 @@
 let editor;
 let latestTheme = null;
+let pendingSessionId = null;
 
 const statusEl = document.getElementById('status');
 const previewEl = document.getElementById('theme-preview');
 const paletteEl = document.getElementById('palette');
 const blockListEl = document.getElementById('block-list');
+const captureHintEl = document.getElementById('capture-hint');
 
 const QUICK_BLOCKS = [
-  {
-    label: 'Heading',
-    content: '<h2 style="margin:0 0 12px;">New section title</h2>',
-  },
-  {
-    label: 'Paragraph',
-    content: '<p style="margin:0 0 16px;">Write your message here.</p>',
-  },
+  { label: 'Heading', content: '<h2 style="margin:0 0 12px;">New section title</h2>' },
+  { label: 'Paragraph', content: '<p style="margin:0 0 16px;">Write your message here.</p>' },
   {
     label: 'Image',
     content: '<img src="https://picsum.photos/600/260" alt="Banner" style="display:block;width:100%;height:auto;border:0;" />',
   },
-  {
-    label: 'Button',
-    content: '<a href="#" class="button btn-primary" style="display:inline-block;">Call To Action</a>',
-  },
-  {
-    label: 'Divider',
-    content: '<hr style="border:0;border-top:1px solid #dbe1ea;margin:18px 0;" />',
-  },
+  { label: 'Button', content: '<a href="#" class="button btn-primary" style="display:inline-block;">Call To Action</a>' },
+  { label: 'Divider', content: '<hr style="border:0;border-top:1px solid #dbe1ea;margin:18px 0;" />' },
   {
     label: 'Two Columns',
     content: `
@@ -50,6 +40,69 @@ function setStatus(message, isError = false) {
   statusEl.textContent = message;
   statusEl.style.background = isError ? '#ffe9ea' : '#edf3ff';
   statusEl.style.color = isError ? '#8b1d2c' : '#2f3d57';
+}
+
+function setPendingCapture(sessionId, instructions = '') {
+  pendingSessionId = sessionId;
+  const captureBtn = document.getElementById('capture-btn');
+  const cancelBtn = document.getElementById('cancel-capture-btn');
+  captureBtn.disabled = !sessionId;
+  cancelBtn.disabled = !sessionId;
+  captureHintEl.textContent = sessionId
+    ? `Pending session ${sessionId.slice(0, 8)}... ${instructions}`
+    : 'No pending headed session.';
+}
+
+function settingsPayloadFromForm() {
+  return {
+    ai_provider: document.getElementById('ai-provider').value,
+    cloud_api_key: document.getElementById('cloud-api-key').value,
+    cloud_base_url: document.getElementById('cloud-base-url').value,
+    cloud_model: document.getElementById('cloud-model').value,
+    ollama_base_url: document.getElementById('ollama-base-url').value,
+    ollama_model: document.getElementById('ollama-model').value,
+  };
+}
+
+function applySettingsToForm(settings = {}) {
+  document.getElementById('ai-provider').value = settings.ai_provider || 'off';
+  document.getElementById('cloud-api-key').value = settings.cloud_api_key || '';
+  document.getElementById('cloud-base-url').value = settings.cloud_base_url || 'https://openrouter.ai/api/v1';
+  document.getElementById('cloud-model').value = settings.cloud_model || 'openai/gpt-4.1-mini';
+  document.getElementById('ollama-base-url').value = settings.ollama_base_url || 'http://127.0.0.1:11434';
+  document.getElementById('ollama-model').value = settings.ollama_model || 'llama3.1';
+}
+
+async function loadSettings() {
+  try {
+    const response = await fetch('/api/settings');
+    const data = await response.json();
+    if (!response.ok) {
+      throw new Error(data?.error?.message || 'Failed to load settings');
+    }
+    applySettingsToForm(data);
+  } catch (error) {
+    setStatus(`Settings load failed: ${error.message || 'unknown error'}`, true);
+  }
+}
+
+async function saveSettings() {
+  setStatus('Saving settings...');
+  try {
+    const response = await fetch('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settingsPayloadFromForm()),
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      throw new Error(data?.error?.message || 'Failed to save settings');
+    }
+    applySettingsToForm(data);
+    setStatus('Settings saved to .env');
+  } catch (error) {
+    setStatus(`Settings save failed: ${error.message || 'unknown error'}`, true);
+  }
 }
 
 function renderQuickBlocks() {
@@ -111,6 +164,29 @@ function applyTheme(theme) {
   document.documentElement.style.setProperty('--primary', theme.palette.primary);
 }
 
+function applyScrapeResult(data) {
+  latestTheme = data.theme;
+  previewEl.textContent = JSON.stringify(
+    {
+      confidence: data.confidence,
+      engine_chain: data.engine_chain,
+      evidence: data.evidence,
+      theme: data.theme,
+    },
+    null,
+    2
+  );
+  renderPalette(data.colors || []);
+
+  const warningText = (data.warnings || []).join(' | ');
+  const confidenceText = typeof data.confidence === 'number' ? `confidence ${(data.confidence * 100).toFixed(0)}%` : '';
+  setStatus(
+    warningText
+      ? `Theme loaded (${confidenceText}) with warnings: ${warningText}`
+      : `Theme loaded (${confidenceText}).`
+  );
+}
+
 async function scrapeStyles() {
   const url = document.getElementById('url-input').value.trim();
   if (!url) {
@@ -132,14 +208,98 @@ async function scrapeStyles() {
       throw new Error(data?.error?.message || 'Failed to scrape styles');
     }
 
-    latestTheme = data.theme;
-    previewEl.textContent = JSON.stringify(data.theme, null, 2);
-    renderPalette(data.colors || []);
+    if (data.needs_interaction) {
+      setPendingCapture(data.session_id, data.instructions || data.next_action || 'Browser opened.');
+      setStatus('Headed capture started. Complete challenge/login in Chromium, then click Complete Capture.');
+      return;
+    }
 
-    const warningText = (data.warnings || []).join(' | ');
-    setStatus(warningText ? `Theme loaded with warnings: ${warningText}` : 'Theme loaded.');
+    setPendingCapture(null);
+    applyScrapeResult(data);
   } catch (error) {
     setStatus(error.message || 'Unexpected scrape failure.', true);
+  }
+}
+
+async function completeHeadedCapture() {
+  if (!pendingSessionId) {
+    setStatus('No active headed session.', true);
+    return;
+  }
+
+  setStatus('Capturing styles from headed session...');
+  try {
+    const response = await fetch('/api/scrape-session/capture', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: pendingSessionId }),
+    });
+
+    const data = await response.json();
+    if (!response.ok) {
+      throw new Error(data?.error?.message || 'Headed capture failed');
+    }
+
+    setPendingCapture(null);
+    applyScrapeResult(data);
+  } catch (error) {
+    setStatus(error.message || 'Headed capture failed.', true);
+  }
+}
+
+async function cancelHeadedCapture() {
+  if (!pendingSessionId) return;
+  try {
+    await fetch('/api/scrape-session/cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: pendingSessionId }),
+    });
+  } catch (_err) {
+    // no-op
+  }
+  setPendingCapture(null);
+  setStatus('Headed capture cancelled.');
+}
+
+async function applyPromptEdit() {
+  if (!editor) {
+    setStatus('Editor not ready.', true);
+    return;
+  }
+
+  const prompt = document.getElementById('prompt-input').value.trim();
+  if (!prompt) {
+    setStatus('Enter a prompt first.', true);
+    return;
+  }
+
+  setStatus('Applying prompt edit...');
+
+  try {
+    const response = await fetch('/api/prompt-edit-email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        html: editor.getHtml(),
+        css: editor.getCss(),
+        theme: latestTheme || {},
+        prompt,
+      }),
+    });
+
+    const data = await response.json();
+    if (!response.ok) {
+      throw new Error(data?.error?.message || 'Prompt edit failed');
+    }
+
+    editor.setComponents(data.preview_html || editor.getHtml());
+    editor.setStyle(data.preview_css || editor.getCss());
+
+    const operationsCount = Array.isArray(data.operations) ? data.operations.length : 0;
+    setStatus(`Prompt applied via ${data.provider || 'deterministic'} (${operationsCount} operations).`);
+  } catch (error) {
+    setStatus(error.message || 'Prompt edit failed.', true);
   }
 }
 
@@ -205,6 +365,8 @@ function initBuilder() {
 window.addEventListener('DOMContentLoaded', () => {
   initBuilder();
   renderQuickBlocks();
+  setPendingCapture(null);
+  loadSettings();
   document.getElementById('scrape-btn').addEventListener('click', scrapeStyles);
   document.getElementById('apply-btn').addEventListener('click', () => {
     if (!latestTheme) {
@@ -214,5 +376,9 @@ window.addEventListener('DOMContentLoaded', () => {
     applyTheme(latestTheme);
     setStatus('Theme applied to editor styles.');
   });
+  document.getElementById('capture-btn').addEventListener('click', completeHeadedCapture);
+  document.getElementById('cancel-capture-btn').addEventListener('click', cancelHeadedCapture);
+  document.getElementById('prompt-btn').addEventListener('click', applyPromptEdit);
   document.getElementById('export-btn').addEventListener('click', exportEmail);
+  document.getElementById('save-settings-btn').addEventListener('click', saveSettings);
 });

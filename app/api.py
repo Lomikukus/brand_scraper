@@ -4,12 +4,21 @@ from pathlib import Path
 
 from flask import Flask, jsonify, request, send_from_directory
 
+from app.services.ai_refiner import prompt_edit_email_with_ai, refine_theme_with_ai
 from app.services.exporter import export_email_html, save_export_to_downloads
-from app.services.scraper import ScrapeFailure, scrape_styles
+from app.services.scraper import (
+    ScrapeFailure,
+    cancel_scrape_session,
+    capture_scrape_session,
+    scrape_styles,
+    start_scrape_session,
+)
+from app.utils.settings_store import get_settings, load_env_file, save_settings
 
 
 
 def create_app(dist_dir: Path) -> Flask:
+    load_env_file()
     app = Flask(__name__, static_folder=str(dist_dir), static_url_path="")
 
     @app.get("/health")
@@ -24,7 +33,11 @@ def create_app(dist_dir: Path) -> Flask:
             return jsonify({"error": {"code": "invalid_request", "message": "Field 'url' is required."}}), 400
 
         try:
-            theme = scrape_styles(url)
+            result = scrape_styles(url)
+            if result.get("needs_interaction"):
+                return jsonify(result)
+
+            theme = result["theme"]
             return jsonify(
                 {
                     "colors": theme["palette"].get("all", []),
@@ -33,15 +46,117 @@ def create_app(dist_dir: Path) -> Flask:
                         "primary": theme.get("buttonPrimary", {}),
                         "secondary": theme.get("buttonSecondary", {}),
                     },
-                    "meta": theme.get("sourceMeta", {}),
-                    "warnings": theme.get("sourceMeta", {}).get("warnings", []),
+                    "meta": result.get("meta", {}),
+                    "warnings": result.get("warnings", []),
                     "theme": theme,
+                    "confidence": result.get("confidence", 0.0),
+                    "evidence": result.get("evidence", {"colors": [], "fonts": [], "buttons": [], "tokens": []}),
+                    "engine_chain": result.get("engine_chain", []),
+                    "raw_signals": result.get("raw_signals", {}),
                 }
             )
         except ScrapeFailure as exc:
             return jsonify({"error": {"code": exc.code, "message": exc.message}}), 422
         except Exception:
             return jsonify({"error": {"code": "internal_error", "message": "Failed to scrape styles."}}), 500
+
+    @app.post("/api/scrape-session/start")
+    def scrape_session_start_endpoint():
+        payload = request.get_json(silent=True) or {}
+        url = (payload.get("url") or "").strip()
+        if not url:
+            return jsonify({"error": {"code": "invalid_request", "message": "Field 'url' is required."}}), 400
+        try:
+            return jsonify(start_scrape_session(url))
+        except ScrapeFailure as exc:
+            return jsonify({"error": {"code": exc.code, "message": exc.message}}), 422
+        except Exception:
+            return jsonify({"error": {"code": "internal_error", "message": "Failed to start scrape session."}}), 500
+
+    @app.post("/api/scrape-session/capture")
+    def scrape_session_capture_endpoint():
+        payload = request.get_json(silent=True) or {}
+        session_id = (payload.get("session_id") or "").strip()
+        if not session_id:
+            return jsonify({"error": {"code": "invalid_request", "message": "Field 'session_id' is required."}}), 400
+        try:
+            result = capture_scrape_session(session_id)
+            theme = result["theme"]
+            return jsonify(
+                {
+                    "colors": theme["palette"].get("all", []),
+                    "fonts": theme["typography"].get("all", []),
+                    "buttons": {
+                        "primary": theme.get("buttonPrimary", {}),
+                        "secondary": theme.get("buttonSecondary", {}),
+                    },
+                    "meta": result.get("meta", {}),
+                    "warnings": result.get("warnings", []),
+                    "theme": theme,
+                    "confidence": result.get("confidence", 0.0),
+                    "evidence": result.get("evidence", {"colors": [], "fonts": [], "buttons": [], "tokens": []}),
+                    "engine_chain": result.get("engine_chain", []),
+                    "raw_signals": result.get("raw_signals", {}),
+                }
+            )
+        except ScrapeFailure as exc:
+            return jsonify({"error": {"code": exc.code, "message": exc.message}}), 422
+        except Exception:
+            return jsonify({"error": {"code": "internal_error", "message": "Failed to capture scrape session."}}), 500
+
+    @app.post("/api/scrape-session/cancel")
+    def scrape_session_cancel_endpoint():
+        payload = request.get_json(silent=True) or {}
+        session_id = (payload.get("session_id") or "").strip()
+        if not session_id:
+            return jsonify({"error": {"code": "invalid_request", "message": "Field 'session_id' is required."}}), 400
+        ok = cancel_scrape_session(session_id)
+        return jsonify({"cancelled": ok})
+
+    @app.post("/api/refine-theme")
+    def refine_theme_endpoint():
+        payload = request.get_json(silent=True) or {}
+        raw_signals = payload.get("raw_signals")
+        base_theme = payload.get("base_theme")
+
+        if not isinstance(raw_signals, dict) or not isinstance(base_theme, dict):
+            return jsonify(
+                {
+                    "error": {
+                        "code": "invalid_request",
+                        "message": "Fields 'raw_signals' and 'base_theme' must be objects.",
+                    }
+                }
+            ), 400
+
+        result = refine_theme_with_ai(raw_signals, base_theme)
+        return jsonify(result)
+
+    @app.post("/api/prompt-edit-email")
+    def prompt_edit_email_endpoint():
+        payload = request.get_json(silent=True) or {}
+        html = payload.get("html")
+        css = payload.get("css")
+        theme = payload.get("theme")
+        prompt = payload.get("prompt")
+
+        if not isinstance(html, str) or not isinstance(css, str) or not isinstance(prompt, str):
+            return jsonify(
+                {
+                    "error": {
+                        "code": "invalid_request",
+                        "message": "Fields 'html', 'css', and 'prompt' must be strings.",
+                    }
+                }
+            ), 400
+
+        context = {
+            "html": html,
+            "css": css,
+            "theme": theme if isinstance(theme, dict) else {},
+        }
+        result = prompt_edit_email_with_ai(context, prompt)
+        return jsonify(result)
 
     @app.post("/api/export-email")
     def export_email_endpoint():
@@ -63,6 +178,18 @@ def create_app(dist_dir: Path) -> Flask:
             return jsonify({"error": {"code": "invalid_request", "message": "Fields 'html' and 'css' must be strings."}}), 400
 
         saved = save_export_to_downloads(html, css)
+        return jsonify(saved)
+
+    @app.get("/api/settings")
+    def settings_get_endpoint():
+        return jsonify(get_settings())
+
+    @app.post("/api/settings")
+    def settings_save_endpoint():
+        payload = request.get_json(silent=True) or {}
+        if not isinstance(payload, dict):
+            return jsonify({"error": {"code": "invalid_request", "message": "Settings payload must be an object."}}), 400
+        saved = save_settings(payload)
         return jsonify(saved)
 
     @app.get("/")

@@ -74,6 +74,26 @@ input {
   margin-bottom: 10px;
 }
 
+textarea {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 11px 12px;
+  font: inherit;
+  margin-bottom: 10px;
+  resize: vertical;
+}
+
+select {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 11px 12px;
+  font: inherit;
+  margin-bottom: 10px;
+  background: #fff;
+}
+
 .button-row {
   display: grid;
   gap: 8px;
@@ -102,6 +122,10 @@ input {
   width: 100%;
   background: var(--success);
   color: #fff;
+}
+
+.prompt-btn {
+  width: 100%;
 }
 
 .status {
