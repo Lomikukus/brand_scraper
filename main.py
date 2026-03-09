@@ -1,19 +1,15 @@
 from __future__ import annotations
 
-import os
-
 import webview
 
 from app.api import create_app
 from app.server import BackgroundWaitress
 from app.utils.paths import resource_path
-
+from app.utils.playwright_runtime import configure_playwright_browsers_path
 
 
 def main() -> None:
-    browsers_dir = resource_path("playwright-browsers")
-    if browsers_dir.exists():
-        os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers_dir)
+    configure_playwright_browsers_path()
 
     dist_dir = resource_path("dist")
     app = create_app(dist_dir)

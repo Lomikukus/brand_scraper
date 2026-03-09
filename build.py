@@ -17,6 +17,27 @@ def _add_data_arg(src: Path, dst: str) -> str:
     return f"{src}{sep}{dst}"
 
 
+def _install_chromium(env: dict[str, str]) -> None:
+    subprocess.run(
+        [sys.executable, "-m", "playwright", "install", "chromium"],
+        check=True,
+        cwd=ROOT,
+        env=env,
+    )
+
+
+
+def _validate_bundled_chromium() -> None:
+    if not BROWSERS_DIR.exists():
+        raise SystemExit("Playwright browser directory is missing after install.")
+
+    chromium_candidates = [p for p in BROWSERS_DIR.glob("**/*") if "chromium" in p.name.lower()]
+    if not chromium_candidates:
+        raise SystemExit(
+            "Chromium assets were not found in playwright-browsers; build aborted to avoid shipping a broken app."
+        )
+
+
 
 def run_build() -> None:
     if not DIST_DIR.exists():
@@ -25,12 +46,8 @@ def run_build() -> None:
     env = os.environ.copy()
     env["PLAYWRIGHT_BROWSERS_PATH"] = str(BROWSERS_DIR)
 
-    subprocess.run(
-        [sys.executable, "-m", "playwright", "install", "chromium"],
-        check=True,
-        cwd=ROOT,
-        env=env,
-    )
+    _install_chromium(env)
+    _validate_bundled_chromium()
 
     cmd = [
         sys.executable,
