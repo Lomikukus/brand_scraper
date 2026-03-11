@@ -31,6 +31,11 @@ class SessionWorker:
         self.instructions = "Browser is opening..."
         self.error: str | None = None
         self.result: dict[str, Any] | None = None
+        self.auto_capture_attempts = 0
+        self.max_auto_capture_attempts = 5
+        self.awaiting_reason = ""
+        self.next_auto_capture_eta_ms = 0
+
         self._commands: queue.Queue[tuple[str, dict[str, Any], queue.Queue[dict[str, Any]]]] = queue.Queue()
         self._thread = threading.Thread(target=self._run, name=f"scrape-session-{self.session_id}", daemon=True)
         self._stop_event = threading.Event()
@@ -49,7 +54,16 @@ class SessionWorker:
         try:
             return response_q.get(timeout=timeout_s)
         except queue.Empty:
-            return {"ok": False, "error": "worker_timeout", "state": self.state}
+            return {"ok": False, "error": "worker_timeout", "state": self.state, "session_meta": self._session_meta()}
+
+    def _session_meta(self) -> dict[str, Any]:
+        return {
+            "state": self.state,
+            "auto_capture_attempts": self.auto_capture_attempts,
+            "max_auto_capture_attempts": self.max_auto_capture_attempts,
+            "awaiting_reason": self.awaiting_reason,
+            "cooldown_ms": self.next_auto_capture_eta_ms,
+        }
 
     def status_snapshot(self) -> dict[str, Any]:
         return {
@@ -58,15 +72,18 @@ class SessionWorker:
             "instructions": self.instructions,
             "error": self.error,
             "result": self.result,
+            "session_meta": self._session_meta(),
         }
 
-    def _detect_blockers(self) -> tuple[bool, str]:
+    def _detect_blockers(self) -> tuple[int, str]:
         try:
             text = (self._page.content() or "").lower()
             title = (self._page.title() or "").lower()
         except Exception:
-            return False, ""
+            return 0, ""
 
+        score = 0
+        reasons: list[str] = []
         blocker_terms = [
             "captcha",
             "verify you are human",
@@ -74,22 +91,29 @@ class SessionWorker:
             "attention required",
             "cloudflare",
             "access denied",
+            "challenge",
+            "bot detection",
         ]
         joined = title + "\n" + text
         for term in blocker_terms:
             if term in joined:
-                return True, term
+                score += 1
+                reasons.append(term)
 
         try:
             blocker_selector = self._page.locator(
                 "iframe[src*='captcha'], div.g-recaptcha, #cf-challenge-running, form#challenge-form"
             )
-            if blocker_selector.count() > 0:
-                return True, "captcha_selector"
+            selector_count = blocker_selector.count()
+            if selector_count > 0:
+                score += 2
+                reasons.append("captcha_selector")
         except Exception:
             pass
 
-        return False, ""
+        if score >= 2:
+            return score, ",".join(reasons[:3]) or "challenge"
+        return score, ""
 
     def _extract_signals_from_page(self) -> dict[str, Any]:
         script = """
@@ -148,31 +172,37 @@ class SessionWorker:
           } catch(e) {}
 
           const logoCandidates = [];
-          const pushLogo = (src) => {
+          const pushLogo = (src, source, bonus) => {
             if (!src) return;
             try {
               const absolute = new URL(src, document.baseURI).href;
-              if (!logoCandidates.includes(absolute)) logoCandidates.push(absolute);
+              if (!logoCandidates.some((x) => x.url === absolute)) {
+                logoCandidates.push({ url: absolute, source, score: bonus || 0.5 });
+              }
             } catch (_e) {}
           };
 
           const logoSelectors = [
-            "img[id*='logo' i]",
-            "img[class*='logo' i]",
-            "img[alt*='logo' i]",
-            "img[aria-label*='logo' i]",
-            "header img",
-            "nav img"
+            ["img[id*='logo' i]", 'logo_selector', 0.95],
+            ["img[class*='logo' i]", 'logo_selector', 0.9],
+            ["img[alt*='logo' i]", 'logo_selector', 0.85],
+            ["img[aria-label*='logo' i]", 'logo_selector', 0.85],
+            ["header img", 'header', 0.8],
+            ["nav img", 'header', 0.75]
           ];
-          logoSelectors.forEach((selector) => {
-            const imgs = Array.from(document.querySelectorAll(selector)).slice(0, 4);
-            imgs.forEach((img) => pushLogo(img.getAttribute('src') || img.getAttribute('data-src')));
+          logoSelectors.forEach(([selector, source, bonus]) => {
+            const imgs = Array.from(document.querySelectorAll(selector)).slice(0, 6);
+            imgs.forEach((img) => {
+              const rect = img.getBoundingClientRect();
+              const areaBonus = Math.max(0, Math.min(0.2, (rect.width * rect.height) / 30000));
+              pushLogo(img.getAttribute('src') || img.getAttribute('data-src'), source, bonus + areaBonus);
+            });
           });
 
           const ogImage = document.querySelector("meta[property='og:image'], meta[name='og:image']");
-          if (ogImage) pushLogo(ogImage.getAttribute('content'));
+          if (ogImage) pushLogo(ogImage.getAttribute('content'), 'og_image', 0.5);
           const favicon = document.querySelector("link[rel='icon'], link[rel='shortcut icon']");
-          if (favicon) pushLogo(favicon.getAttribute('href'));
+          if (favicon) pushLogo(favicon.getAttribute('href'), 'favicon', 0.3);
 
           return { colors, fonts, buttons, tokens, logoCandidates };
         }
@@ -180,6 +210,13 @@ class SessionWorker:
         result = self._page.evaluate(script)
         if not isinstance(result, dict):
             raise RuntimeError("Invalid capture payload from page")
+
+        logos = result.get("logoCandidates", [])
+        logo_url = None
+        if isinstance(logos, list) and logos:
+            first = logos[0]
+            if isinstance(first, dict):
+                logo_url = first.get("url")
 
         return {
             "engine": "playwright_headed",
@@ -189,10 +226,17 @@ class SessionWorker:
             "tokens": result.get("tokens", []),
             "meta_colors": [],
             "favicon": None,
-            "logo_candidates": result.get("logoCandidates", []),
-            "logo_url": (result.get("logoCandidates") or [None])[0],
+            "logo_candidates": logos if isinstance(logos, list) else [],
+            "logo_url": logo_url,
             "page_url": self._page.url if self._page is not None else self.url,
         }
+
+    def _has_sufficient_capture_quality(self, payload: dict[str, Any]) -> bool:
+        colors = payload.get("colors", [])
+        fonts = payload.get("fonts", [])
+        buttons = payload.get("buttons", [])
+        tokens = payload.get("tokens", [])
+        return len(colors) >= 10 and len(fonts) >= 2 and (len(buttons) >= 1 or len(tokens) >= 2)
 
     def _save_storage_state(self) -> None:
         try:
@@ -214,6 +258,90 @@ class SessionWorker:
             except Exception:
                 pass
 
+    def _process_command(self, timeout_s: float = 0.15) -> bool:
+        try:
+            command, payload, response_q = self._commands.get(timeout=timeout_s)
+        except queue.Empty:
+            return False
+
+        if command == "status":
+            response_q.put({"ok": True, **self.status_snapshot()})
+            return True
+
+        if command == "capture":
+            try:
+                self._page.wait_for_timeout(500)
+                self.result = self._extract_signals_from_page()
+                self.state = _STATE_CAPTURED
+                self.reason = payload.get("reason", "manual_capture")
+                response_q.put({"ok": True, "result": self.result, "state": self.state, "session_meta": self._session_meta()})
+            except Exception as exc:
+                self.state = _STATE_FAILED
+                self.error = f"capture_failed:{exc}"
+                response_q.put({"ok": False, "error": str(exc), "state": self.state, "session_meta": self._session_meta()})
+            return True
+
+        if command == "cancel":
+            self.state = _STATE_CANCELLED
+            self.reason = "cancelled"
+            response_q.put({"ok": True, "state": self.state, "session_meta": self._session_meta()})
+            self._stop_event.set()
+            return True
+
+        response_q.put({"ok": False, "error": "unknown_command", "state": self.state, "session_meta": self._session_meta()})
+        return True
+
+    def _try_auto_capture_once(self) -> None:
+        if self.state != _STATE_LOADING:
+            return
+        if self.auto_capture_attempts >= self.max_auto_capture_attempts:
+            self.state = _STATE_AWAITING_USER
+            self.awaiting_reason = "low_quality_auto_capture"
+            self.reason = "awaiting_manual_capture"
+            self.instructions = "Auto-capture is still uncertain. If page looks ready, click Complete Capture."
+            self.next_auto_capture_eta_ms = 0
+            return
+
+        self.auto_capture_attempts += 1
+        self.reason = f"auto_capture_attempt_{self.auto_capture_attempts}"
+        self.instructions = "Auto-capture in progress..."
+
+        try:
+            try:
+                self._page.wait_for_load_state("networkidle", timeout=3500)
+            except Exception:
+                pass
+            self._page.wait_for_timeout(550)
+
+            blocker_score, blocker_reason = self._detect_blockers()
+            if blocker_score >= 2:
+                self.state = _STATE_AWAITING_USER
+                self.awaiting_reason = blocker_reason or "challenge_detected"
+                self.reason = f"challenge_detected:{self.awaiting_reason}"
+                self.instructions = "Challenge/login detected. Complete it in Chromium, then click Complete Capture."
+                self.next_auto_capture_eta_ms = 0
+                return
+
+            payload = self._extract_signals_from_page()
+            if self._has_sufficient_capture_quality(payload):
+                self.result = payload
+                self.state = _STATE_AUTO_CAPTURED
+                self.reason = "stable_auto_capture"
+                self.instructions = "Styles auto-captured."
+                self.next_auto_capture_eta_ms = 0
+                return
+
+            self.next_auto_capture_eta_ms = 1000
+            self.instructions = "Auto-capture in progress..."
+        except Exception as exc:
+            self.error = str(exc)
+            self.next_auto_capture_eta_ms = 1200
+            if self.auto_capture_attempts >= self.max_auto_capture_attempts:
+                self.state = _STATE_AWAITING_USER
+                self.awaiting_reason = "auto_capture_error"
+                self.reason = "awaiting_manual_capture"
+                self.instructions = "Auto-capture failed repeatedly. Use Complete Capture when page is ready."
+
     def _run(self) -> None:
         from playwright.sync_api import sync_playwright
 
@@ -231,59 +359,25 @@ class SessionWorker:
                 self._context = self._browser.new_context(storage_state=str(self.storage_state_path))
             else:
                 self._context = self._browser.new_context()
+
             self._page = self._context.new_page()
             self._page.goto(self.url, wait_until="domcontentloaded", timeout=45000)
-            self.instructions = "If login/challenge appears, complete it in Chromium."
+            self.instructions = "Chromium opened. Auto-capture running..."
+            self.state = _STATE_LOADING
+            self.reason = "page_loaded"
 
-            try:
-                self._page.wait_for_load_state("networkidle", timeout=6000)
-            except Exception:
-                # Some sites never become fully idle; continue with heuristics.
-                pass
-
-            self._page.wait_for_timeout(700)
-            blocked, reason = self._detect_blockers()
-            if blocked:
-                self.state = _STATE_AWAITING_USER
-                self.reason = f"challenge_detected:{reason}"
-                self.instructions = "Challenge/login detected. Complete it in Chromium, then click Complete Capture."
-            else:
-                self.result = self._extract_signals_from_page()
-                self.state = _STATE_AUTO_CAPTURED
-                self.reason = "stable_auto_capture"
-                self.instructions = "Styles auto-captured."
-
+            next_try_at = time.time()
             while not self._stop_event.is_set():
-                try:
-                    command, payload, response_q = self._commands.get(timeout=0.2)
-                except queue.Empty:
-                    continue
+                now = time.time()
+                if self.state == _STATE_LOADING and now >= next_try_at:
+                    self._try_auto_capture_once()
+                    next_try_at = time.time() + max(0.5, self.next_auto_capture_eta_ms / 1000.0)
 
-                if command == "status":
-                    response_q.put({"ok": True, **self.status_snapshot()})
-                    continue
+                self._process_command(timeout_s=0.12)
 
-                if command == "capture":
-                    try:
-                        self._page.wait_for_timeout(600)
-                        self.result = self._extract_signals_from_page()
-                        self.state = _STATE_CAPTURED
-                        self.reason = payload.get("reason", "manual_capture")
-                        response_q.put({"ok": True, "result": self.result, "state": self.state})
-                    except Exception as exc:
-                        self.state = _STATE_FAILED
-                        self.error = f"capture_failed:{exc}"
-                        response_q.put({"ok": False, "error": str(exc), "state": self.state})
-                    continue
-
-                if command == "cancel":
-                    self.state = _STATE_CANCELLED
-                    self.reason = "cancelled"
-                    response_q.put({"ok": True, "state": self.state})
-                    self._stop_event.set()
-                    continue
-
-                response_q.put({"ok": False, "error": "unknown_command", "state": self.state})
+                if self.state in {_STATE_AUTO_CAPTURED, _STATE_CAPTURED, _STATE_FAILED, _STATE_CANCELLED}:
+                    # keep serving status/cancel briefly until consumed
+                    self._process_command(timeout_s=0.08)
 
         except Exception as exc:
             self.state = _STATE_FAILED
@@ -324,7 +418,7 @@ class ScrapeSessionManager:
         return {
             "session_id": session_id,
             "mode": "headed_external_chromium",
-            "instructions": "A Chromium window is open. Wait for auto capture or complete login/challenge and then capture.",
+            "instructions": "A Chromium window is open. Auto-capture is running.",
         }
 
     def _get(self, session_id: str) -> SessionWorker | None:
@@ -341,11 +435,7 @@ class ScrapeSessionManager:
         worker = self._get(session_id)
         if worker is None:
             return {"ok": False, "error": "session_not_found", "state": "not_found"}
-
-        result = worker.request("capture", {"reason": "manual_capture"})
-        if result.get("ok"):
-            return result
-        return result
+        return worker.request("capture", {"reason": "manual_capture"})
 
     def close(self, session_id: str) -> bool:
         with self._lock:
@@ -368,6 +458,17 @@ class ScrapeSessionManager:
             self._sessions.pop(session_id, None)
 
         if snap["state"] in {_STATE_AUTO_CAPTURED, _STATE_CAPTURED} and isinstance(snap.get("result"), dict):
-            return {"ok": True, "state": snap["state"], "result": snap["result"], "reason": snap.get("reason", "")}
+            return {
+                "ok": True,
+                "state": snap["state"],
+                "result": snap["result"],
+                "reason": snap.get("reason", ""),
+                "session_meta": snap.get("session_meta", {}),
+            }
 
-        return {"ok": False, "state": snap["state"], "error": snap.get("error", "session_ended")}
+        return {
+            "ok": False,
+            "state": snap["state"],
+            "error": snap.get("error", "session_ended"),
+            "session_meta": snap.get("session_meta", {}),
+        }

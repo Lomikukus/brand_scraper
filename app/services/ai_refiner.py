@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import os
 import re
 from typing import Any
 
@@ -45,6 +46,7 @@ def _validate_theme(theme: dict[str, Any], fallback_theme: dict[str, Any]) -> di
 
 
 def refine_theme_with_ai(raw_signals: dict[str, Any], base_theme: dict[str, Any]) -> dict[str, Any]:
+    configured_provider = os.getenv("AI_PROVIDER", "off").strip().lower()
     payload, warnings, provider = run_provider_fallback(
         lambda p: p.refine_theme(raw_signals=raw_signals, base_theme=base_theme)
     )
@@ -55,6 +57,9 @@ def refine_theme_with_ai(raw_signals: dict[str, Any], base_theme: dict[str, Any]
             "confidence_delta": 0.0,
             "provider": "off",
             "warnings": warnings,
+            "provider_configured": configured_provider,
+            "provider_used": "off",
+            "provider_warnings": warnings,
             "explanations": ["AI refinement skipped."],
             "alternatives": [],
         }
@@ -77,6 +82,9 @@ def refine_theme_with_ai(raw_signals: dict[str, Any], base_theme: dict[str, Any]
         "confidence_delta": confidence_delta,
         "provider": provider,
         "warnings": warnings,
+        "provider_configured": configured_provider,
+        "provider_used": provider,
+        "provider_warnings": warnings,
         "explanations": explanations if isinstance(explanations, list) else [],
         "alternatives": alternatives if isinstance(alternatives, list) else [],
     }
@@ -84,6 +92,7 @@ def refine_theme_with_ai(raw_signals: dict[str, Any], base_theme: dict[str, Any]
 
 
 def prompt_edit_email_with_ai(context: dict[str, Any], user_prompt: str) -> dict[str, Any]:
+    configured_provider = os.getenv("AI_PROVIDER", "off").strip().lower()
     payload, warnings, provider = run_provider_fallback(
         lambda p: p.prompt_edit_email(context=context, user_prompt=user_prompt)
     )
@@ -101,6 +110,9 @@ def prompt_edit_email_with_ai(context: dict[str, Any], user_prompt: str) -> dict
             "preview_css": context.get("css", ""),
             "warnings": warnings,
             "provider": "off",
+            "provider_configured": configured_provider,
+            "provider_used": "off",
+            "provider_warnings": warnings,
         }
 
     operations = payload.get("operations", []) if isinstance(payload, dict) else []
@@ -113,5 +125,8 @@ def prompt_edit_email_with_ai(context: dict[str, Any], user_prompt: str) -> dict
         "preview_css": preview_css if isinstance(preview_css, str) else context.get("css", ""),
         "warnings": warnings,
         "provider": provider,
+        "provider_configured": configured_provider,
+        "provider_used": provider,
+        "provider_warnings": warnings,
         "notes": payload.get("notes", []) if isinstance(payload, dict) else [],
     }

@@ -62,10 +62,12 @@ def test_scrape_session_status_endpoint_with_result(tmp_path, monkeypatch):
                 "meta": {"provider": "off"},
                 "warnings": [],
                 "confidence": 0.8,
-                "evidence": {"colors": ["#000000"], "fonts": ["Arial"], "buttons": [], "tokens": []},
+                "evidence": {"colors": ["#000000"], "fonts": ["Arial"], "buttons": [], "tokens": [], "logos": []},
                 "engine_chain": ["playwright_headed"],
                 "raw_signals": {"colors": ["#000000"]},
                 "interaction_completed": True,
+                "logo_candidates": [],
+                "selected_logo_url": None,
             },
         },
     )
@@ -76,6 +78,7 @@ def test_scrape_session_status_endpoint_with_result(tmp_path, monkeypatch):
     assert data["state"] == "auto_captured"
     assert "result" in data
     assert "theme" in data["result"]
+    assert "logo_candidates" in data["result"]
 
 
 
@@ -96,10 +99,12 @@ def test_scrape_session_endpoints(tmp_path, monkeypatch):
             "meta": {"provider": "off"},
             "warnings": [],
             "confidence": 0.9,
-            "evidence": {"colors": ["#000000"], "fonts": ["Arial"], "buttons": [], "tokens": []},
+            "evidence": {"colors": ["#000000"], "fonts": ["Arial"], "buttons": [], "tokens": [], "logos": []},
             "engine_chain": ["playwright_headed"],
             "raw_signals": {"colors": ["#000000"]},
             "interaction_completed": True,
+            "logo_candidates": [],
+            "selected_logo_url": None,
         },
     )
     monkeypatch.setattr("app.api.cancel_scrape_session", lambda sid: True)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 import re
 from typing import Any
 from urllib.parse import urljoin, urlparse
@@ -109,6 +110,57 @@ def _extract_button_from_inline_style(style: str) -> dict[str, str]:
     }
 
 
+def _score_logo_candidate(url: str, source: str, context: str = "") -> float:
+    score = 0.45
+    lowered_url = url.lower()
+    lowered_context = context.lower()
+
+    if source == "logo_selector":
+        score += 0.4
+    elif source == "header":
+        score += 0.32
+    elif source == "og_image":
+        score += 0.15
+    elif source == "favicon":
+        score -= 0.1
+
+    for term in ["logo", "brand", "wordmark"]:
+        if term in lowered_url:
+            score += 0.2
+            break
+
+    for bad in ["testimonial", "customer", "client", "partner", "case-study", "sponsor", "ferrari"]:
+        if bad in lowered_context or bad in lowered_url:
+            score -= 0.35
+            break
+
+    name = PurePosixPath(lowered_url).name
+    if name.count("-") >= 4 or name.count("_") >= 4:
+        score -= 0.08
+
+    return max(0.0, min(0.99, score))
+
+
+def _rank_logo_candidates(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    dedup: dict[str, dict[str, Any]] = {}
+    for item in candidates:
+        if not isinstance(item, dict):
+            continue
+        url = item.get("url")
+        if not isinstance(url, str) or not url:
+            continue
+        source = item.get("source", "unknown")
+        context = item.get("context", "")
+        score = item.get("score")
+        if not isinstance(score, (int, float)):
+            score = _score_logo_candidate(url, str(source), str(context))
+        entry = {"url": url, "source": str(source), "score": round(float(score), 3)}
+        prev = dedup.get(url)
+        if prev is None or entry["score"] > prev["score"]:
+            dedup[url] = entry
+    return sorted(dedup.values(), key=lambda x: x["score"], reverse=True)
+
+
 def _extract_static_signals(url: str, timeout_s: int = 12) -> dict[str, Any]:
     headers = {
         "User-Agent": (
@@ -137,7 +189,7 @@ def _extract_static_signals(url: str, timeout_s: int = 12) -> dict[str, Any]:
     tokens: list[dict[str, str]] = []
     buttons: list[dict[str, str]] = []
     meta_colors: list[str] = []
-    logo_candidates: list[str] = []
+    logo_candidates: list[dict[str, Any]] = []
 
     style_tags = "\n".join(style.get_text(" ", strip=True) for style in soup.find_all("style"))
     c, f, t = _extract_hex_and_fonts_from_css(style_tags)
@@ -188,31 +240,43 @@ def _extract_static_signals(url: str, timeout_s: int = 12) -> dict[str, Any]:
         favicon = urljoin(url, icon["href"])
 
     logo_selectors = [
-        "img[id*='logo' i]",
-        "img[class*='logo' i]",
-        "img[alt*='logo' i]",
-        "img[aria-label*='logo' i]",
-        "header img",
-        "nav img",
+        ("img[id*='logo' i]", "logo_selector"),
+        ("img[class*='logo' i]", "logo_selector"),
+        ("img[alt*='logo' i]", "logo_selector"),
+        ("img[aria-label*='logo' i]", "logo_selector"),
+        ("header img", "header"),
+        ("nav img", "header"),
     ]
-    for selector in logo_selectors:
+    for selector, source in logo_selectors:
         for img in soup.select(selector)[:4]:
             src = (img.get("src") or img.get("data-src") or "").strip()
             if src:
-                logo_candidates.append(urljoin(url, src))
+                cls = " ".join(img.get("class", [])) if isinstance(img.get("class", []), list) else str(img.get("class", ""))
+                parent_cls = ""
+                if img.parent is not None:
+                    raw_parent_cls = img.parent.get("class", [])
+                    if isinstance(raw_parent_cls, list):
+                        parent_cls = " ".join(raw_parent_cls)
+                    else:
+                        parent_cls = str(raw_parent_cls or "")
+                parent_context = " ".join(part for part in [cls, img.get("id") or "", parent_cls] if part)
+                logo_candidates.append(
+                    {
+                        "url": urljoin(url, src),
+                        "source": source,
+                        "context": str(parent_context),
+                    }
+                )
 
     og_image = soup.select_one('meta[property="og:image"], meta[name="og:image"]')
     if og_image:
         og_value = (og_image.get("content") or "").strip()
         if og_value:
-            logo_candidates.append(urljoin(url, og_value))
+            logo_candidates.append({"url": urljoin(url, og_value), "source": "og_image", "context": ""})
     if favicon:
-        logo_candidates.append(favicon)
+        logo_candidates.append({"url": favicon, "source": "favicon", "context": ""})
 
-    deduped_logos: list[str] = []
-    for candidate in logo_candidates:
-        if candidate and candidate not in deduped_logos:
-            deduped_logos.append(candidate)
+    ranked_logos = _rank_logo_candidates(logo_candidates)
 
     return {
         "engine": "requests_bs4",
@@ -222,8 +286,8 @@ def _extract_static_signals(url: str, timeout_s: int = 12) -> dict[str, Any]:
         "buttons": buttons,
         "meta_colors": meta_colors,
         "favicon": favicon,
-        "logo_candidates": deduped_logos,
-        "logo_url": deduped_logos[0] if deduped_logos else None,
+        "logo_candidates": ranked_logos,
+        "logo_url": ranked_logos[0]["url"] if ranked_logos else None,
     }
 
 
@@ -233,7 +297,7 @@ def _merge_signals(headed: dict[str, Any] | None, static: dict[str, Any] | None)
     buttons: list[dict[str, str]] = []
     tokens: list[dict[str, str]] = []
     meta_colors: list[str] = []
-    logos: list[str] = []
+    logos: list[dict[str, Any]] = []
 
     for source in [headed, static]:
         if not source:
@@ -243,15 +307,18 @@ def _merge_signals(headed: dict[str, Any] | None, static: dict[str, Any] | None)
         buttons.extend(source.get("buttons", []))
         tokens.extend(source.get("tokens", []))
         meta_colors.extend(source.get("meta_colors", []))
-        logos.extend(source.get("logo_candidates", []))
+        source_logos = source.get("logo_candidates", [])
+        if isinstance(source_logos, list):
+            for candidate in source_logos:
+                if isinstance(candidate, dict):
+                    logos.append(candidate)
+                elif isinstance(candidate, str):
+                    logos.append({"url": candidate, "source": "unknown", "context": ""})
         logo_url = source.get("logo_url")
         if isinstance(logo_url, str) and logo_url:
-            logos.append(logo_url)
+            logos.append({"url": logo_url, "source": "selected", "context": ""})
 
-    deduped_logos: list[str] = []
-    for logo in logos:
-        if isinstance(logo, str) and logo and logo not in deduped_logos:
-            deduped_logos.append(logo)
+    ranked_logos = _rank_logo_candidates(logos)
 
     return {
         "colors": colors,
@@ -259,7 +326,7 @@ def _merge_signals(headed: dict[str, Any] | None, static: dict[str, Any] | None)
         "buttons": buttons,
         "tokens": tokens,
         "meta_colors": meta_colors,
-        "logos": deduped_logos,
+        "logos": ranked_logos,
     }
 
 
@@ -289,8 +356,8 @@ def _build_base_theme(url: str, raw_signals: dict[str, Any]) -> dict[str, Any]:
         if len(ranked) > 1:
             secondary_button = ranked[1]
 
-    logos = [logo for logo in raw_signals.get("logos", []) if isinstance(logo, str)]
-    logo_url = logos[0] if logos else None
+    logos = [logo for logo in raw_signals.get("logos", []) if isinstance(logo, dict)]
+    logo_url = logos[0].get("url") if logos else None
 
     return {
         "palette": {
@@ -370,8 +437,15 @@ def _compose_result(
             "evidence": {"colors": [], "fonts": [], "buttons": [], "tokens": [], "logos": []},
             "engine_chain": ["default"],
             "warnings": warnings,
-            "meta": theme["sourceMeta"],
+            "meta": {
+                **theme["sourceMeta"],
+                "provider_configured": "off",
+                "provider_used": "off",
+                "provider_warnings": [],
+            },
             "raw_signals": {"colors": [], "fonts": [], "buttons": [], "tokens": [], "meta_colors": [], "logos": []},
+            "logo_candidates": [],
+            "selected_logo_url": None,
         }
 
     raw_signals = _merge_signals(headed_data, static_data)
@@ -382,22 +456,27 @@ def _compose_result(
     confidence = _calculate_confidence(raw_signals, engine_chain) + float(ai_refined.get("confidence_delta", 0.0))
     confidence = max(0.0, min(0.99, confidence))
 
-    ai_provider = ai_refined.get("provider", "off")
-    if ai_provider != "off":
+    ai_provider_used = ai_refined.get("provider_used", ai_refined.get("provider", "off"))
+    ai_provider_configured = ai_refined.get("provider_configured", "off")
+    if ai_provider_used != "off":
         engine_chain = [*engine_chain, "ai_refiner"]
-    warnings.extend(ai_refined.get("warnings", []))
+    provider_warnings = ai_refined.get("provider_warnings", ai_refined.get("warnings", []))
+    warnings.extend(provider_warnings)
 
     existing_meta = final_theme.get("sourceMeta", {}) if isinstance(final_theme.get("sourceMeta"), dict) else {}
     logo_url = existing_meta.get("logoUrl")
     if not isinstance(logo_url, str) or not logo_url:
         logos = raw_signals.get("logos", [])
-        logo_url = logos[0] if isinstance(logos, list) and logos else None
+        if isinstance(logos, list) and logos and isinstance(logos[0], dict):
+            logo_url = logos[0].get("url")
+        else:
+            logo_url = None
 
     final_theme["sourceMeta"] = {
         "url": url,
         "engine": engine_chain[-1] if engine_chain else "deterministic",
         "warnings": warnings,
-        "aiProvider": ai_provider,
+        "aiProvider": ai_provider_used,
         "logoUrl": logo_url,
     }
 
@@ -417,11 +496,16 @@ def _compose_result(
         "warnings": warnings,
         "meta": {
             "url": url,
-            "provider": ai_provider,
+            "provider": ai_provider_used,
+            "provider_configured": ai_provider_configured,
+            "provider_used": ai_provider_used,
+            "provider_warnings": provider_warnings,
             "explanations": ai_refined.get("explanations", []),
             "alternatives": ai_refined.get("alternatives", []),
         },
         "raw_signals": raw_signals,
+        "logo_candidates": raw_signals.get("logos", [])[:12],
+        "selected_logo_url": logo_url,
     }
 
 
@@ -459,13 +543,19 @@ def scrape_session_status(session_id: str) -> dict[str, Any]:
             engine_chain=["playwright_headed"],
         )
         result["interaction_completed"] = True
-        return {"state": consumed.get("state", "captured"), "result": result}
+        result["session_meta"] = consumed.get("session_meta", {})
+        return {
+            "state": consumed.get("state", "captured"),
+            "result": result,
+            "session_meta": consumed.get("session_meta", {}),
+        }
 
     return {
         "state": status.get("state", "loading"),
         "reason": status.get("reason", ""),
         "instructions": status.get("instructions", ""),
         "error": status.get("error"),
+        "session_meta": status.get("session_meta", {}),
     }
 
 
@@ -495,6 +585,7 @@ def capture_scrape_session(session_id: str) -> dict[str, Any]:
         engine_chain=["playwright_headed"],
     )
     result["interaction_completed"] = True
+    result["session_meta"] = consumed.get("session_meta", {})
     return result
 
 
@@ -515,4 +606,11 @@ def scrape_styles(url: str) -> dict[str, Any]:
         "next_action": "Wait for auto-capture or click Complete Capture after login/challenge.",
         "instructions": session["instructions"],
         "warnings": [],
+        "session_meta": {
+            "state": "loading",
+            "auto_capture_attempts": 0,
+            "max_auto_capture_attempts": 5,
+            "awaiting_reason": "",
+            "cooldown_ms": 0,
+        },
     }

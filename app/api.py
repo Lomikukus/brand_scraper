@@ -21,6 +21,7 @@ from app.utils.settings_store import get_settings, load_env_file, save_settings
 
 def _format_scrape_result(result: dict) -> dict:
     theme = result["theme"]
+    meta = result.get("meta", {})
     return {
         "colors": theme["palette"].get("all", []),
         "fonts": theme["typography"].get("all", []),
@@ -28,7 +29,7 @@ def _format_scrape_result(result: dict) -> dict:
             "primary": theme.get("buttonPrimary", {}),
             "secondary": theme.get("buttonSecondary", {}),
         },
-        "meta": result.get("meta", {}),
+        "meta": meta,
         "warnings": result.get("warnings", []),
         "theme": theme,
         "confidence": result.get("confidence", 0.0),
@@ -36,6 +37,12 @@ def _format_scrape_result(result: dict) -> dict:
         "engine_chain": result.get("engine_chain", []),
         "raw_signals": result.get("raw_signals", {}),
         "interaction_completed": result.get("interaction_completed", False),
+        "session_meta": result.get("session_meta", {}),
+        "logo_candidates": result.get("logo_candidates", []),
+        "selected_logo_url": result.get("selected_logo_url"),
+        "provider_configured": meta.get("provider_configured", "off") if isinstance(meta, dict) else "off",
+        "provider_used": meta.get("provider_used", "off") if isinstance(meta, dict) else "off",
+        "provider_warnings": meta.get("provider_warnings", []) if isinstance(meta, dict) else [],
         "logo_url": (
             theme.get("sourceMeta", {}).get("logoUrl")
             if isinstance(theme.get("sourceMeta"), dict)
@@ -90,7 +97,13 @@ def create_app(dist_dir: Path) -> Flask:
         try:
             status = scrape_session_status(session_id)
             if "result" in status:
-                return jsonify({"state": status["state"], "result": _format_scrape_result(status["result"])})
+                return jsonify(
+                    {
+                        "state": status["state"],
+                        "result": _format_scrape_result(status["result"]),
+                        "session_meta": status.get("session_meta", {}),
+                    }
+                )
             return jsonify(status)
         except ScrapeFailure as exc:
             return jsonify({"error": {"code": exc.code, "message": exc.message}}), 422

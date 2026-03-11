@@ -24,6 +24,7 @@
             <button id="scrape-btn" class="btn primary">Scrape Styles</button>
             <button id="apply-btn" class="btn ghost">Apply Theme</button>
           </div>
+          <div id="provider-status" class="provider-status">AI: not used yet</div>
           <div id="status" class="status">Ready.</div>
         </div>
 
@@ -88,6 +89,9 @@
 
         <div class="panel-card">
           <h2>Theme Snapshot</h2>
+          <label for="logo-select">Detected Logos</label>
+          <select id="logo-select"></select>
+          <img id="logo-preview" class="logo-preview" alt="Selected logo preview" />
           <div id="palette" class="palette"></div>
           <pre id="theme-preview" class="preview"></pre>
         </div>

@@ -3,13 +3,17 @@ let latestTheme = null;
 let pendingSessionId = null;
 let pollTimer = null;
 let progressDepth = 0;
+let latestLogoCandidates = [];
 
 const statusEl = document.getElementById('status');
+const providerStatusEl = document.getElementById('provider-status');
 const previewEl = document.getElementById('theme-preview');
 const paletteEl = document.getElementById('palette');
 const blockListEl = document.getElementById('block-list');
 const captureHintEl = document.getElementById('capture-hint');
 const themesListEl = document.getElementById('themes-list');
+const logoSelectEl = document.getElementById('logo-select');
+const logoPreviewEl = document.getElementById('logo-preview');
 const progressOverlayEl = document.getElementById('progress-overlay');
 const progressTitleEl = document.getElementById('progress-title');
 const progressStepEl = document.getElementById('progress-step');
@@ -50,6 +54,13 @@ function setStatus(message, isError = false) {
   statusEl.textContent = message;
   statusEl.style.background = isError ? '#ffe9ea' : '#edf3ff';
   statusEl.style.color = isError ? '#8b1d2c' : '#2f3d57';
+}
+
+function setProviderStatus(configured = 'off', used = 'off', warnings = []) {
+  const warningText = Array.isArray(warnings) && warnings.length > 0 ? ` | ${warnings[0]}` : '';
+  providerStatusEl.textContent = `AI: configured ${configured}, used ${used}${warningText}`;
+  providerStatusEl.style.background = configured === used ? '#e7f7ee' : '#fff4d8';
+  providerStatusEl.style.color = configured === used ? '#155e3c' : '#8a5a00';
 }
 
 function showProgress(title = 'Working...', step = 'Please wait...') {
@@ -98,6 +109,13 @@ function stripManagedThemeCss(css) {
   return css.replace(pattern, '').trim();
 }
 
+function ensureCenteredButtonRules(cssText) {
+  if (cssText.includes('text-align: center !important')) {
+    return cssText;
+  }
+  return `${cssText}\n.button, a.button, .btn, .btn-primary, .btn-secondary, .gjs-btn, .gjs-btn span, td .button, .button td, .button span, [role='button'], button { text-align: center !important; }`;
+}
+
 function buildThemeCss(theme) {
   const bodyFont = theme?.typography?.bodyFont || 'Arial';
   const headingFont = theme?.typography?.headingFont || bodyFont;
@@ -105,10 +123,10 @@ function buildThemeCss(theme) {
   const primary = theme?.buttonPrimary || {};
   const secondaryBtn = theme?.buttonSecondary || {};
 
-  return `
+  const css = `
     body { font-family: ${bodyFont}, Arial, sans-serif; color: ${secondary}; }
     h1, h2, h3, h4 { font-family: ${headingFont}, Arial, sans-serif; }
-    a.button, .btn-primary {
+    a.button, .btn-primary, .btn, .gjs-btn {
       background: ${primary.background || '#0A84FF'};
       color: ${primary.textColor || '#FFFFFF'};
       border-radius: ${primary.borderRadius || '6px'};
@@ -128,14 +146,16 @@ function buildThemeCss(theme) {
       text-decoration: none;
       text-align: center !important;
     }
-    button, [role='button'] { text-align: center !important; }
+    .button td, .button span, td .button, .gjs-btn span, button, [role='button'] { text-align: center !important; }
   `;
+  return ensureCenteredButtonRules(css);
 }
 
 function upsertThemeCss(themeCss) {
   if (!editor) return;
   const baseCss = stripManagedThemeCss(editor.getCss());
-  editor.setStyle(`${baseCss}\n${THEME_BLOCK_START}\n${themeCss}\n${THEME_BLOCK_END}`);
+  const finalCss = ensureCenteredButtonRules(themeCss);
+  editor.setStyle(`${baseCss}\n${THEME_BLOCK_START}\n${finalCss}\n${THEME_BLOCK_END}`);
 }
 
 function escapeAttr(value) {
@@ -166,7 +186,7 @@ function upsertLogoFooter(theme) {
   const safeLogo = escapeAttr(logoUrl);
   const logoMarkup = `
     <tr>
-      <td align="center" style="padding-top:16px;">
+      <td align="center" style="padding-top:16px; text-align:center;">
         <img src="${safeLogo}" alt="Company Logo" style="display:block;max-width:160px;width:100%;height:auto;margin:0 auto;" />
       </td>
     </tr>
@@ -190,25 +210,88 @@ function upsertLogoFooter(theme) {
 
 function applyTheme(theme) {
   if (!editor || !theme) return;
-
   const rootCss = buildThemeCss(theme);
   upsertThemeCss(rootCss);
   upsertLogoFooter(theme);
   document.documentElement.style.setProperty('--primary', theme?.palette?.primary || '#0A84FF');
 }
 
+function clampForPreview(value, depth = 0) {
+  if (depth > 3) return '[trimmed]';
+  if (Array.isArray(value)) {
+    return value.slice(0, 8).map((x) => clampForPreview(x, depth + 1));
+  }
+  if (value && typeof value === 'object') {
+    const out = {};
+    const keys = Object.keys(value).slice(0, 18);
+    keys.forEach((k) => {
+      out[k] = clampForPreview(value[k], depth + 1);
+    });
+    return out;
+  }
+  if (typeof value === 'string' && value.length > 180) {
+    return `${value.slice(0, 177)}...`;
+  }
+  return value;
+}
+
+function renderLogoCandidates(candidates, selectedUrl) {
+  latestLogoCandidates = Array.isArray(candidates) ? candidates : [];
+  logoSelectEl.innerHTML = '';
+
+  if (!latestLogoCandidates.length) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = 'No logo detected';
+    logoSelectEl.appendChild(opt);
+    logoPreviewEl.style.display = 'none';
+    return;
+  }
+
+  latestLogoCandidates.forEach((candidate, idx) => {
+    const opt = document.createElement('option');
+    opt.value = candidate.url || '';
+    const score = typeof candidate.score === 'number' ? ` (${Math.round(candidate.score * 100)}%)` : '';
+    opt.textContent = `${idx + 1}. ${candidate.source || 'candidate'}${score}`;
+    logoSelectEl.appendChild(opt);
+  });
+
+  const preferred = selectedUrl || latestLogoCandidates[0]?.url || '';
+  logoSelectEl.value = preferred;
+  if (!logoSelectEl.value && logoSelectEl.options.length) {
+    logoSelectEl.selectedIndex = 0;
+  }
+
+  const current = logoSelectEl.value;
+  logoPreviewEl.style.display = current ? 'block' : 'none';
+  logoPreviewEl.src = current || '';
+}
+
 function applyScrapeResult(data) {
   latestTheme = data.theme;
+  if (latestTheme?.sourceMeta) {
+    latestTheme.sourceMeta.logoUrl = data.selected_logo_url || latestTheme.sourceMeta.logoUrl || null;
+  }
   applyTheme(latestTheme);
 
+  renderLogoCandidates(data.logo_candidates || data.evidence?.logos || [], data.selected_logo_url || data.logo_url || null);
+
+  setProviderStatus(data.provider_configured || 'off', data.provider_used || 'off', data.provider_warnings || []);
+
   previewEl.textContent = JSON.stringify(
-    {
+    clampForPreview({
       confidence: data.confidence,
       engine_chain: data.engine_chain,
+      provider: {
+        configured: data.provider_configured,
+        used: data.provider_used,
+        warnings: data.provider_warnings,
+      },
+      session_meta: data.session_meta,
       evidence: data.evidence,
-      logo_url: data.logo_url || data?.theme?.sourceMeta?.logoUrl || null,
+      selected_logo_url: data.selected_logo_url || data?.theme?.sourceMeta?.logoUrl || null,
       theme: data.theme,
-    },
+    }),
     null,
     2
   );
@@ -243,11 +326,14 @@ function startStatusPolling() {
         throw new Error(data?.error?.message || 'status check failed');
       }
 
+      const meta = data.session_meta || data?.result?.session_meta || {};
+      const attempts = meta.auto_capture_attempts || 0;
+      const maxAttempts = meta.max_auto_capture_attempts || 5;
+
       if (data.result) {
-        updateProgress('Scraping Website', 'Refining theme');
+        updateProgress('Scraping Website', 'Refining theme and applying');
         setPendingCapture(null);
-        applyScrapeResult(data.result);
-        updateProgress('Scraping Website', 'Applying theme');
+        applyScrapeResult({ ...data.result, session_meta: meta });
         clearInterval(pollTimer);
         pollTimer = null;
         if (progressDepth === 0) hideProgress();
@@ -255,11 +341,10 @@ function startStatusPolling() {
       }
 
       if (data.state === 'awaiting_user') {
-        updateProgress('Scraping Website', 'Waiting for user to solve challenge/captcha');
-        captureHintEl.textContent = `Awaiting user action: ${data.instructions || 'Complete challenge/login then capture.'}`;
+        updateProgress('Scraping Website', 'Waiting for user action after challenge/low-confidence capture');
+        captureHintEl.textContent = `Awaiting user action (${attempts}/${maxAttempts} attempts): ${data.instructions || 'Complete challenge/login then capture.'}`;
       } else if (data.state === 'loading') {
-        updateProgress('Scraping Website', 'Checking challenge');
-        updateProgress('Scraping Website', 'Extracting styles');
+        updateProgress('Scraping Website', `Auto-capture in progress (${attempts}/${maxAttempts})`);
         captureHintEl.textContent = `Loading: ${data.instructions || 'Waiting for stable page...'}`;
       } else if (data.state === 'failed') {
         setStatus(`Headed capture failed: ${data.error || data.reason || 'unknown error'}`, true);
@@ -272,7 +357,7 @@ function startStatusPolling() {
       setStatus(`Status polling failed: ${error.message || 'unknown error'}`, true);
       if (progressDepth === 0) hideProgress();
     }
-  }, 1200);
+  }, 1000);
 }
 
 function settingsPayloadFromForm() {
@@ -293,6 +378,7 @@ function applySettingsToForm(settings = {}) {
   document.getElementById('cloud-model').value = settings.cloud_model || 'openai/gpt-4.1-mini';
   document.getElementById('ollama-base-url').value = settings.ollama_base_url || 'http://127.0.0.1:11434';
   document.getElementById('ollama-model').value = settings.ollama_model || 'llama3.1';
+  setProviderStatus(settings.ai_provider || 'off', 'off', []);
 }
 
 async function loadSettings() {
@@ -388,7 +474,13 @@ async function loadThemes() {
             latestTheme = payload.theme;
             applyTheme(latestTheme);
             renderPalette(payload.theme?.palette?.all || []);
-            previewEl.textContent = JSON.stringify(payload.theme, null, 2);
+            renderLogoCandidates(
+              latestTheme?.sourceMeta?.logoUrl
+                ? [{ url: latestTheme.sourceMeta.logoUrl, source: 'saved_theme', score: 1.0 }]
+                : [],
+              latestTheme?.sourceMeta?.logoUrl || null
+            );
+            previewEl.textContent = JSON.stringify(clampForPreview(payload.theme), null, 2);
             setStatus(`Applied saved theme: ${payload.name}`);
           });
         } catch (error) {
@@ -501,7 +593,7 @@ async function scrapeStyles() {
 
     if (data.needs_interaction) {
       setPendingCapture(data.session_id, data.instructions || data.next_action || 'Browser opened.');
-      updateProgress('Scraping Website', 'Waiting for page');
+      updateProgress('Scraping Website', 'Auto-capture in progress');
       setStatus('Chromium opened. Waiting for auto-capture or your manual completion.');
       startStatusPolling();
       return;
@@ -524,7 +616,7 @@ async function completeHeadedCapture() {
 
   setStatus('Capturing styles from headed session...');
   try {
-    await runWithProgress('Scraping Website', 'Extracting styles from live page', async () => {
+    await runWithProgress('Scraping Website', 'Manual capture in progress', async () => {
       const response = await fetch('/api/scrape-session/capture', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -607,8 +699,10 @@ async function applyPromptEdit() {
         applyTheme(latestTheme);
       }
 
+      setProviderStatus(data.provider_configured || 'off', data.provider_used || data.provider || 'off', data.provider_warnings || data.warnings || []);
+
       const operationsCount = Array.isArray(data.operations) ? data.operations.length : 0;
-      setStatus(`Prompt applied via ${data.provider || 'deterministic'} (${operationsCount} operations).`);
+      setStatus(`Prompt applied via ${data.provider_used || data.provider || 'deterministic'} (${operationsCount} operations).`);
     });
   } catch (error) {
     setStatus(error.message || 'Prompt edit failed.', true);
@@ -682,6 +776,18 @@ window.addEventListener('DOMContentLoaded', () => {
   setPendingCapture(null);
   loadSettings();
   loadThemes();
+  renderLogoCandidates([], null);
+
+  logoSelectEl.addEventListener('change', () => {
+    const selected = logoSelectEl.value || null;
+    logoPreviewEl.style.display = selected ? 'block' : 'none';
+    logoPreviewEl.src = selected || '';
+    if (latestTheme?.sourceMeta) {
+      latestTheme.sourceMeta.logoUrl = selected;
+      applyTheme(latestTheme);
+      setStatus('Logo selection updated.');
+    }
+  });
 
   document.getElementById('scrape-btn').addEventListener('click', scrapeStyles);
   document.getElementById('apply-btn').addEventListener('click', () => {

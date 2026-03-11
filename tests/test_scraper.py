@@ -38,12 +38,18 @@ def test_scrape_styles_headed_first(monkeypatch):
 def test_scrape_session_status_pending(monkeypatch):
     monkeypatch.setattr(
         "app.services.scraper.SESSION_MANAGER.status",
-        lambda _sid: {"ok": True, "state": "loading", "instructions": "wait"},
+        lambda _sid: {
+            "ok": True,
+            "state": "loading",
+            "instructions": "wait",
+            "session_meta": {"state": "loading", "auto_capture_attempts": 1, "max_auto_capture_attempts": 5},
+        },
     )
     monkeypatch.setattr("app.services.scraper.SESSION_MANAGER.consume_if_done", lambda _sid: None)
 
     status = scrape_session_status("sess-1")
     assert status["state"] == "loading"
+    assert "session_meta" in status
 
 
 
@@ -66,6 +72,7 @@ def test_scrape_session_status_completed(monkeypatch):
                 "meta_colors": [],
                 "page_url": "https://example.com",
             },
+            "session_meta": {"state": "auto_captured", "auto_capture_attempts": 2},
         },
     )
     monkeypatch.setattr(
@@ -74,6 +81,9 @@ def test_scrape_session_status_completed(monkeypatch):
             "theme": base,
             "confidence_delta": 0.0,
             "provider": "off",
+            "provider_configured": "cloud",
+            "provider_used": "off",
+            "provider_warnings": ["Provider cloud unavailable in environment."],
             "warnings": [],
             "explanations": [],
             "alternatives": [],
@@ -89,6 +99,8 @@ def test_scrape_session_status_completed(monkeypatch):
             "tokens": [],
             "meta_colors": [],
             "favicon": None,
+            "logo_candidates": [],
+            "logo_url": None,
         },
     )
 
@@ -96,6 +108,7 @@ def test_scrape_session_status_completed(monkeypatch):
     assert status["state"] == "auto_captured"
     assert "result" in status
     assert "theme" in status["result"]
+    assert "logo_candidates" in status["result"]
 
 
 
@@ -118,6 +131,7 @@ def test_capture_scrape_session(monkeypatch):
                 "meta_colors": [],
                 "page_url": "https://example.com",
             },
+            "session_meta": {"state": "captured", "auto_capture_attempts": 1},
         },
     )
     monkeypatch.setattr(
@@ -126,6 +140,9 @@ def test_capture_scrape_session(monkeypatch):
             "theme": base,
             "confidence_delta": 0.0,
             "provider": "off",
+            "provider_configured": "cloud",
+            "provider_used": "off",
+            "provider_warnings": ["Provider cloud unavailable in environment."],
             "warnings": [],
             "explanations": [],
             "alternatives": [],
@@ -141,6 +158,8 @@ def test_capture_scrape_session(monkeypatch):
             "tokens": [],
             "meta_colors": [],
             "favicon": None,
+            "logo_candidates": [],
+            "logo_url": None,
         },
     )
 
@@ -175,4 +194,4 @@ def test_extract_static_signals_logo_priority(monkeypatch):
     monkeypatch.setattr("app.services.scraper.requests.get", fake_get)
     signals = _extract_static_signals("https://example.com")
     assert signals["logo_url"] == "https://example.com/header-logo.png"
-    assert "https://example.com/og-brand.png" in signals["logo_candidates"]
+    assert any(item["url"] == "https://example.com/og-brand.png" for item in signals["logo_candidates"])

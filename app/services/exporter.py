@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 DEFAULT_EMAIL_CSS = """
-a.button, .button, .btn-primary, .btn-secondary, button, [role="button"] {
+a.button, .button, .btn, .btn-primary, .btn-secondary, button, [role="button"], .gjs-btn, .gjs-btn span, .button td, .button span, td .button {
   text-align: center !important;
 }
 """
