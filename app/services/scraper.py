@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 import re
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -73,6 +73,10 @@ def _default_theme(url: str) -> dict[str, Any]:
             "borderRadius": "6px",
             "padding": "12px 20px",
             "border": "none",
+            "iconChar": "",
+            "iconPlacement": "right",
+            "iconImage": "",
+            "iconSvgDataUri": "",
         },
         "buttonSecondary": {
             "background": "transparent",
@@ -80,6 +84,10 @@ def _default_theme(url: str) -> dict[str, Any]:
             "borderRadius": "6px",
             "padding": "12px 20px",
             "border": "1px solid #0A84FF",
+            "iconChar": "",
+            "iconPlacement": "right",
+            "iconImage": "",
+            "iconSvgDataUri": "",
         },
         "sourceMeta": {"url": url, "engine": "default", "warnings": ["Using fallback theme."], "logoUrl": None},
     }
@@ -108,6 +116,51 @@ def _extract_button_from_inline_style(style: str) -> dict[str, str]:
         "padding": _find("padding", "12px 20px"),
         "border": _find("border", "none"),
     }
+
+
+def _svg_to_data_uri(svg_markup: str) -> str:
+    if not svg_markup:
+        return ""
+    compact = re.sub(r">\s+<", "><", svg_markup.strip())
+    return f"data:image/svg+xml;utf8,{quote(compact)}"
+
+
+def _extract_button_profile(element: Any, base_url: str) -> dict[str, Any]:
+    style = element.get("style", "") if hasattr(element, "get") else ""
+    profile: dict[str, Any] = {
+        **_extract_button_from_inline_style(style or ""),
+        "iconChar": "",
+        "iconPlacement": "right",
+        "iconImage": "",
+        "iconSvgDataUri": "",
+    }
+
+    text = ""
+    if hasattr(element, "get_text"):
+        text = (element.get_text(" ", strip=True) or "").strip()
+
+    arrow_chars = ["→", "➜", "➝", "➞", "➤", "⇢", "⟶", "»"]
+    for ch in arrow_chars:
+        if text.endswith(ch):
+            profile["iconChar"] = ch
+            profile["iconPlacement"] = "right"
+            break
+        if text.startswith(ch):
+            profile["iconChar"] = ch
+            profile["iconPlacement"] = "left"
+            break
+
+    svg = element.find("svg") if hasattr(element, "find") else None
+    if svg is not None:
+        profile["iconSvgDataUri"] = _svg_to_data_uri(str(svg))
+        profile["iconPlacement"] = "right"
+
+    icon_img = element.find("img", src=True) if hasattr(element, "find") else None
+    if icon_img and icon_img.get("src"):
+        profile["iconImage"] = urljoin(base_url, icon_img.get("src"))
+        profile["iconPlacement"] = "right"
+
+    return profile
 
 
 def _score_logo_candidate(url: str, source: str, context: str = "") -> float:
@@ -207,10 +260,8 @@ def _extract_static_signals(url: str, timeout_s: int = 12) -> dict[str, Any]:
         if font_match:
             fonts.append(font_match.group(1).strip())
 
-    for element in soup.select("button, a[role='button'], a.btn, a.button, input[type='button']")[:6]:
-        style = element.get("style", "")
-        if style:
-            buttons.append(_extract_button_from_inline_style(style))
+    for element in soup.select("button, a[role='button'], a.btn, a.button, input[type='button']")[:8]:
+        buttons.append(_extract_button_profile(element, url))
 
     for link in soup.select("link[rel='stylesheet'][href]")[:12]:
         href = link.get("href")

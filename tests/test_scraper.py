@@ -195,3 +195,26 @@ def test_extract_static_signals_logo_priority(monkeypatch):
     signals = _extract_static_signals("https://example.com")
     assert signals["logo_url"] == "https://example.com/header-logo.png"
     assert any(item["url"] == "https://example.com/og-brand.png" for item in signals["logo_candidates"])
+
+
+def test_extract_static_signals_button_icon(monkeypatch):
+    html = """
+    <html>
+      <body>
+        <a class="button" href="#">
+          Learn more
+          <svg viewBox="0 0 10 10"><path d="M1 5h8M5 1l4 4-4 4"/></svg>
+        </a>
+      </body>
+    </html>
+    """
+
+    class FakeResp:
+        def __init__(self, text: str, status_code: int = 200):
+            self.text = text
+            self.status_code = status_code
+
+    monkeypatch.setattr("app.services.scraper.requests.get", lambda *_args, **_kwargs: FakeResp(html))
+    signals = _extract_static_signals("https://example.com")
+    assert signals["buttons"]
+    assert signals["buttons"][0]["iconSvgDataUri"].startswith("data:image/svg+xml;utf8,")

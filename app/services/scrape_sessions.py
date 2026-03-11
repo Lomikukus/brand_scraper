@@ -147,6 +147,40 @@ class SessionWorker:
           const cta = document.querySelectorAll("button, a[role='button'], a.btn, a.button, input[type='button']");
           Array.from(cta).slice(0, 10).forEach((btn) => {
             const bs = window.getComputedStyle(btn);
+            const afterStyle = window.getComputedStyle(btn, '::after');
+            const beforeStyle = window.getComputedStyle(btn, '::before');
+            const cleanContent = (raw) => {
+              if (!raw || raw === 'none') return '';
+              return raw.replace(/^['"]|['"]$/g, '').trim();
+            };
+            const afterContent = cleanContent(afterStyle.content);
+            const beforeContent = cleanContent(beforeStyle.content);
+            const afterBg = afterStyle.backgroundImage && afterStyle.backgroundImage !== 'none' ? afterStyle.backgroundImage : '';
+            const beforeBg = beforeStyle.backgroundImage && beforeStyle.backgroundImage !== 'none' ? beforeStyle.backgroundImage : '';
+            const bgMatch = (v) => {
+              if (!v) return '';
+              const m = v.match(/url\\((['"]?)(.*?)\\1\\)/i);
+              if (!m || !m[2]) return '';
+              try {
+                return new URL(m[2], document.baseURI).href;
+              } catch (_e) {
+                return '';
+              }
+            };
+
+            let iconSvgDataUri = '';
+            const svgEl = btn.querySelector('svg');
+            if (svgEl) {
+              try {
+                const svgMarkup = svgEl.outerHTML.replace(/>\\s+</g, '><').trim();
+                iconSvgDataUri = 'data:image/svg+xml;utf8,' + encodeURIComponent(svgMarkup);
+              } catch (_e) {}
+            }
+
+            const iconChar = afterContent || beforeContent || '';
+            const iconPlacement = afterContent ? 'right' : (beforeContent ? 'left' : 'right');
+            const iconImage = bgMatch(afterBg) || bgMatch(beforeBg);
+
             buttons.push({
               background: toHex(bs.backgroundColor) || bs.backgroundColor,
               textColor: toHex(bs.color) || bs.color,
@@ -154,6 +188,10 @@ class SessionWorker:
               padding: bs.padding,
               border: bs.border,
               area: Math.max(1, btn.getBoundingClientRect().width * btn.getBoundingClientRect().height),
+              iconChar,
+              iconPlacement,
+              iconImage,
+              iconSvgDataUri,
             });
           });
 
