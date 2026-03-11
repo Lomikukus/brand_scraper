@@ -59,7 +59,7 @@ def run_build() -> None:
         "--onefile",
         "--windowed",
         "--name",
-        "ai_email_builder",
+        "brand_scraper",
         "--distpath",
         "release",
         "--workpath",

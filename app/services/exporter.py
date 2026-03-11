@@ -4,11 +4,80 @@ from datetime import UTC, datetime
 from pathlib import Path
 import re
 
+from bs4 import BeautifulSoup
+
 DEFAULT_EMAIL_CSS = """
 a.button, .button, .btn, .btn-primary, .btn-secondary, button, [role="button"], .gjs-btn, .gjs-btn span, .button td, .button span, td .button {
   text-align: center !important;
+  background-image: none !important;
+  padding-left: 20px !important;
+  padding-right: 20px !important;
+}
+a.button::before, a.button::after, .btn::before, .btn::after, .btn-primary::before, .btn-primary::after, .btn-secondary::before, .btn-secondary::after {
+  content: none !important;
 }
 """
+
+BUTTON_SELECTOR = "a.button, a.btn, a.btn-primary, a.btn-secondary, button, [role='button'], .gjs-btn"
+
+
+def _parse_inline_style(style_text: str) -> dict[str, str]:
+    style_map: dict[str, str] = {}
+    for declaration in (style_text or "").split(";"):
+        if ":" not in declaration:
+            continue
+        key, value = declaration.split(":", 1)
+        k = key.strip().lower()
+        v = value.strip()
+        if k:
+            style_map[k] = v
+    return style_map
+
+
+def _style_to_text(style_map: dict[str, str]) -> str:
+    return "; ".join(f"{k}: {v}" for k, v in style_map.items() if v)
+
+
+def _extract_padding_vertical(style_map: dict[str, str]) -> tuple[str, str]:
+    top = style_map.get("padding-top")
+    bottom = style_map.get("padding-bottom")
+    shorthand = style_map.get("padding")
+    if shorthand:
+        parts = [p for p in shorthand.split() if p]
+        if len(parts) == 1:
+            top = top or parts[0]
+            bottom = bottom or parts[0]
+        elif len(parts) == 2:
+            top = top or parts[0]
+            bottom = bottom or parts[0]
+        elif len(parts) == 3:
+            top = top or parts[0]
+            bottom = bottom or parts[2]
+        elif len(parts) >= 4:
+            top = top or parts[0]
+            bottom = bottom or parts[2]
+    return top or "12px", bottom or "12px"
+
+
+def _normalize_button_markup(html: str) -> str:
+    soup = BeautifulSoup(html or "", "html.parser")
+    for element in soup.select(BUTTON_SELECTOR):
+        style_map = _parse_inline_style(element.get("style", ""))
+        padding_top, padding_bottom = _extract_padding_vertical(style_map)
+        style_map["display"] = "inline-block"
+        style_map["text-align"] = "center"
+        style_map["justify-content"] = "center"
+        style_map["background-image"] = "none"
+        style_map["padding-top"] = padding_top
+        style_map["padding-bottom"] = padding_bottom
+        style_map["padding-left"] = "20px"
+        style_map["padding-right"] = "20px"
+        style_map.pop("padding", None)
+        element["style"] = _style_to_text(style_map)
+
+    if soup.body:
+        return "".join(str(node) for node in soup.body.contents)
+    return str(soup)
 
 
 def _email_shell(body_html: str, css: str) -> str:
@@ -75,7 +144,7 @@ def _unique_path(directory: Path, filename: str) -> Path:
 
 
 def export_email_html(html: str, css: str) -> dict[str, str]:
-    safe_html = html or ""
+    safe_html = _normalize_button_markup(html or "")
     safe_css = f"{css or ''}\n{DEFAULT_EMAIL_CSS}"
     combined = _email_shell(safe_html, safe_css)
     inlined = _inline_with_juice(combined)

@@ -156,61 +156,14 @@ function ensureCenteredButtonRules(cssText) {
   return `${cssText}\n.button, a.button, .btn, .btn-primary, .btn-secondary, .gjs-btn, .gjs-btn span, td .button, .button td, .button span, [role='button'], button { text-align: center !important; }`;
 }
 
-function escapeCssString(value) {
-  return String(value || '').replaceAll('\\', '\\\\').replaceAll('"', '\\"');
-}
-
-function buildButtonIconCss(button, selector) {
-  const iconChar = String(button?.iconChar || '').trim();
-  const iconSvgDataUri = String(button?.iconSvgDataUri || '').trim();
-  const iconImage = String(button?.iconImage || '').trim();
-  const iconPlacement = String(button?.iconPlacement || 'right').toLowerCase() === 'left' ? 'left' : 'right';
-  const iconUrl = iconSvgDataUri || iconImage;
-
-  if (!iconChar && !iconUrl) {
-    return '';
-  }
-
-  const pseudo = iconPlacement === 'left' ? '::before' : '::after';
-  const margin = iconPlacement === 'left' ? '0 8px 0 0' : '0 0 0 8px';
-
-  if (iconUrl) {
-    return `
-      ${selector}${pseudo} {
-        content: "";
-        display: inline-block;
-        width: 1em;
-        height: 1em;
-        margin: ${margin};
-        vertical-align: middle;
-        background-image: url("${escapeCssString(iconUrl)}");
-        background-repeat: no-repeat;
-        background-position: center;
-        background-size: contain;
-      }
-    `;
-  }
-
-  return `
-    ${selector}${pseudo} {
-      content: "${escapeCssString(iconChar)}";
-      display: inline-block;
-      margin: ${margin};
-      vertical-align: middle;
-      line-height: 1;
-      font-weight: 700;
-    }
-  `;
-}
-
 function buildThemeCss(theme) {
   const bodyFont = theme?.typography?.bodyFont || 'Arial';
   const headingFont = theme?.typography?.headingFont || bodyFont;
   const secondary = theme?.palette?.secondary || '#111111';
   const primary = theme?.buttonPrimary || {};
   const secondaryBtn = theme?.buttonSecondary || {};
-  const primaryIconCss = buildButtonIconCss(primary, 'a.button.btn-primary, .btn-primary, .gjs-btn.btn-primary');
-  const secondaryIconCss = buildButtonIconCss(secondaryBtn, 'a.button.btn-secondary, .btn-secondary, .gjs-btn.btn-secondary');
+  const primaryPadding = primary.padding || '12px 20px';
+  const secondaryPadding = secondaryBtn.padding || '12px 20px';
 
   const css = `
     body { font-family: ${bodyFont}, Arial, sans-serif; color: ${secondary}; }
@@ -220,24 +173,32 @@ function buildThemeCss(theme) {
       color: ${primary.textColor || '#FFFFFF'};
       border-radius: ${primary.borderRadius || '6px'};
       border: ${primary.border || 'none'};
-      padding: ${primary.padding || '12px 20px'};
+      padding: ${primaryPadding};
+      padding-left: 20px !important;
+      padding-right: 20px !important;
       display: inline-block;
       text-decoration: none;
       text-align: center !important;
+      background-image: none !important;
     }
     .btn-secondary {
       background: ${secondaryBtn.background || 'transparent'};
       color: ${secondaryBtn.textColor || '#0A84FF'};
       border-radius: ${secondaryBtn.borderRadius || '6px'};
       border: ${secondaryBtn.border || '1px solid #0A84FF'};
-      padding: ${secondaryBtn.padding || '12px 20px'};
+      padding: ${secondaryPadding};
+      padding-left: 20px !important;
+      padding-right: 20px !important;
       display: inline-block;
       text-decoration: none;
       text-align: center !important;
+      background-image: none !important;
     }
-    .button td, .button span, td .button, .gjs-btn span, button, [role='button'] { text-align: center !important; }
-    ${primaryIconCss}
-    ${secondaryIconCss}
+    .button td, .button span, td .button, .gjs-btn span, button, [role='button'] {
+      text-align: center !important;
+      justify-content: center !important;
+      background-image: none !important;
+    }
   `;
   return ensureCenteredButtonRules(css);
 }
