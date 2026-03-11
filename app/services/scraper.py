@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import PurePosixPath
+import os
 import re
 from typing import Any
 from urllib.parse import quote, urljoin, urlparse
@@ -34,6 +35,18 @@ def _is_valid_url(url: str) -> bool:
         return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
     except Exception:
         return False
+
+
+def _ensure_playwright_runtime_ready() -> None:
+    runtime_error = os.getenv("PLAYWRIGHT_RUNTIME_ERROR", "").strip()
+    if runtime_error:
+        raise ScrapeFailure(
+            "playwright_runtime_error",
+            (
+                "Bundled browser runtime is unavailable. "
+                f"{runtime_error} Please restart the app or rebuild the package."
+            ),
+        )
 
 
 def _normalize_font(font_value: str) -> str:
@@ -578,6 +591,7 @@ def _compose_result(
 def start_scrape_session(url: str) -> dict[str, Any]:
     if not _is_valid_url(url):
         raise ScrapeFailure("invalid_url", "Please provide a valid HTTP/HTTPS URL.")
+    _ensure_playwright_runtime_ready()
     return SESSION_MANAGER.start(url)
 
 

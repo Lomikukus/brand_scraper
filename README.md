@@ -61,9 +61,15 @@ python build.py
 What `build.py` does:
 - installs Playwright Chromium into `./playwright-browsers`
 - validates Chromium assets exist (fails fast if missing)
-- bundles `dist/` and `playwright-browsers/` into the onefile artifact
+- packs Chromium assets into `./playwright-browsers.tar.gz`
+- bundles `dist/` and the Chromium archive into the onefile artifact
 
 Build outputs are emitted by PyInstaller into `release/`.
+
+When the packaged app starts for the first time, it extracts bundled Chromium to:
+- `~/.ai_email_builder/runtime/playwright-browsers/<hash>/`
+
+Subsequent launches reuse the extracted runtime unless the bundled archive hash changes.
 
 ## API contracts
 
@@ -84,4 +90,5 @@ Build outputs are emitted by PyInstaller into `release/`.
 ## Notes
 
 - End users do not need to install Chromium manually when using the packaged app.
+- Python 3.13 macOS builds are supported through runtime archive extraction (avoids packaging-time Chromium signing failures).
 - Native builds are required per OS: Windows build for `.exe`, macOS build for `.app` packaging behavior.

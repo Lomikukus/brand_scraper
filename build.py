@@ -5,11 +5,13 @@ from pathlib import Path
 import platform
 import subprocess
 import sys
+import tarfile
 
 
 ROOT = Path(__file__).resolve().parent
 DIST_DIR = ROOT / "dist"
 BROWSERS_DIR = ROOT / "playwright-browsers"
+BROWSERS_ARCHIVE = ROOT / "playwright-browsers.tar.gz"
 
 
 def _add_data_arg(src: Path, dst: str) -> str:
@@ -26,7 +28,6 @@ def _install_chromium(env: dict[str, str]) -> None:
     )
 
 
-
 def _validate_bundled_chromium() -> None:
     if not BROWSERS_DIR.exists():
         raise SystemExit("Playwright browser directory is missing after install.")
@@ -38,6 +39,16 @@ def _validate_bundled_chromium() -> None:
         )
 
 
+def _pack_browsers_archive() -> None:
+    if BROWSERS_ARCHIVE.exists():
+        BROWSERS_ARCHIVE.unlink()
+
+    with tarfile.open(BROWSERS_ARCHIVE, "w:gz") as tar:
+        tar.add(BROWSERS_DIR, arcname="playwright-browsers")
+
+    if not BROWSERS_ARCHIVE.exists() or BROWSERS_ARCHIVE.stat().st_size < 1024:
+        raise SystemExit("Failed to create playwright-browsers.tar.gz archive.")
+
 
 def run_build() -> None:
     if not DIST_DIR.exists():
@@ -48,6 +59,7 @@ def run_build() -> None:
 
     _install_chromium(env)
     _validate_bundled_chromium()
+    _pack_browsers_archive()
 
     cmd = [
         sys.executable,
@@ -73,7 +85,7 @@ def run_build() -> None:
         "--add-data",
         _add_data_arg(DIST_DIR, "dist"),
         "--add-data",
-        _add_data_arg(BROWSERS_DIR, "playwright-browsers"),
+        _add_data_arg(BROWSERS_ARCHIVE, "."),
         "--hidden-import",
         "waitress",
         "--hidden-import",

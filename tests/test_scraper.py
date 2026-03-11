@@ -9,6 +9,7 @@ from app.services.scraper import (
     capture_scrape_session,
     scrape_session_status,
     scrape_styles,
+    start_scrape_session,
 )
 
 
@@ -18,6 +19,13 @@ def test_scrape_styles_invalid_url_raises():
         scrape_styles("not-a-url")
     assert exc.value.code == "invalid_url"
 
+
+
+def test_start_scrape_session_fails_when_runtime_unavailable(monkeypatch):
+    monkeypatch.setenv("PLAYWRIGHT_RUNTIME_ERROR", "archive extraction failed")
+    with pytest.raises(ScrapeFailure) as exc:
+        start_scrape_session("https://example.com")
+    assert exc.value.code == "playwright_runtime_error"
 
 
 def test_scrape_styles_headed_first(monkeypatch):

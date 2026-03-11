@@ -8,4 +8,5 @@ release/
 release/
 *.spec
 playwright-browsers/
+playwright-browsers.tar.gz
 .env
