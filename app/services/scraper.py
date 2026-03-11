@@ -471,6 +471,21 @@ def _quality_gate(raw_signals: dict[str, Any], confidence: float) -> tuple[bool,
     return (len(reasons) == 0), reasons
 
 
+def _compact_ai_signals(raw_signals: dict[str, Any]) -> dict[str, Any]:
+    colors = [str(c).upper() for c in raw_signals.get("colors", []) if isinstance(c, str)]
+    fonts = [_normalize_font(str(f)) for f in raw_signals.get("fonts", []) if isinstance(f, str)]
+    buttons = [b for b in raw_signals.get("buttons", []) if isinstance(b, dict)]
+    tokens = [t for t in raw_signals.get("tokens", []) if isinstance(t, dict)]
+    logos = [l for l in raw_signals.get("logos", []) if isinstance(l, dict)]
+    return {
+        "colors": _top_values(colors, 24),
+        "fonts": _top_values(fonts, 10),
+        "buttons": buttons[:4],
+        "tokens": tokens[:20],
+        "logos": logos[:10],
+    }
+
+
 def _compose_result(
     *,
     url: str,
@@ -502,7 +517,7 @@ def _compose_result(
     raw_signals = _merge_signals(headed_data, static_data)
     base_theme = _build_base_theme(url, raw_signals)
 
-    ai_refined = refine_theme_with_ai(raw_signals, base_theme)
+    ai_refined = refine_theme_with_ai(_compact_ai_signals(raw_signals), base_theme)
     final_theme = ai_refined.get("theme", base_theme)
     confidence = _calculate_confidence(raw_signals, engine_chain) + float(ai_refined.get("confidence_delta", 0.0))
     confidence = max(0.0, min(0.99, confidence))
@@ -569,12 +584,36 @@ def start_scrape_session(url: str) -> dict[str, Any]:
 def scrape_session_status(session_id: str) -> dict[str, Any]:
     status = SESSION_MANAGER.status(session_id)
     if not status.get("ok") and status.get("error") == "session_not_found":
-        raise ScrapeFailure("session_not_found", "Scrape session not found or already closed.")
+        return {
+            "state": "failed",
+            "reason": "session_not_found",
+            "instructions": "Session expired. Start scraping again.",
+            "error": "Scrape session not found or already closed.",
+            "session_meta": {
+                "state": "failed",
+                "phase": "expired",
+                "auto_capture_attempts": 0,
+                "max_auto_capture_attempts": 0,
+                "awaiting_reason": "session_not_found",
+                "cooldown_ms": 0,
+                "cookie_attempted": False,
+                "cookie_clicked_count": 0,
+            },
+        }
 
     consumed = SESSION_MANAGER.consume_if_done(session_id)
+    if consumed is None and status.get("cached") and status.get("state") in {"auto_captured", "captured", "failed", "cancelled"}:
+        consumed = status
     if consumed is not None:
         if not consumed.get("ok"):
-            raise ScrapeFailure("capture_failed", consumed.get("error", "Session failed."))
+            terminal_state = str(consumed.get("state") or "failed")
+            return {
+                "state": terminal_state if terminal_state in {"failed", "cancelled"} else "failed",
+                "reason": consumed.get("error", "session_ended"),
+                "instructions": "Scrape session ended before a valid capture payload was produced.",
+                "error": consumed.get("error", "session_ended"),
+                "session_meta": consumed.get("session_meta", {}),
+            }
 
         headed_signals = consumed["result"]
         url = headed_signals.get("page_url", "https://captured.local")
@@ -586,6 +625,9 @@ def scrape_session_status(session_id: str) -> dict[str, Any]:
         except ScrapeFailure:
             static_data = None
 
+        session_meta = consumed.get("session_meta", {})
+        if isinstance(session_meta, dict):
+            session_meta = {**session_meta, "phase": "ai_refine"}
         result = _compose_result(
             url=url,
             headed_data=headed_signals,
@@ -594,11 +636,14 @@ def scrape_session_status(session_id: str) -> dict[str, Any]:
             engine_chain=["playwright_headed"],
         )
         result["interaction_completed"] = True
-        result["session_meta"] = consumed.get("session_meta", {})
+        if isinstance(session_meta, dict):
+            result["session_meta"] = {**session_meta, "phase": "applying_theme"}
+        else:
+            result["session_meta"] = consumed.get("session_meta", {})
         return {
             "state": consumed.get("state", "captured"),
             "result": result,
-            "session_meta": consumed.get("session_meta", {}),
+            "session_meta": result.get("session_meta", {}),
         }
 
     return {
@@ -628,6 +673,9 @@ def capture_scrape_session(session_id: str) -> dict[str, Any]:
     except ScrapeFailure:
         static_data = None
 
+    session_meta = consumed.get("session_meta", {})
+    if isinstance(session_meta, dict):
+        session_meta = {**session_meta, "phase": "ai_refine"}
     result = _compose_result(
         url=url,
         headed_data=headed_signals,
@@ -636,7 +684,10 @@ def capture_scrape_session(session_id: str) -> dict[str, Any]:
         engine_chain=["playwright_headed"],
     )
     result["interaction_completed"] = True
-    result["session_meta"] = consumed.get("session_meta", {})
+    if isinstance(session_meta, dict):
+        result["session_meta"] = {**session_meta, "phase": "applying_theme"}
+    else:
+        result["session_meta"] = consumed.get("session_meta", {})
     return result
 
 
@@ -659,9 +710,12 @@ def scrape_styles(url: str) -> dict[str, Any]:
         "warnings": [],
         "session_meta": {
             "state": "loading",
+            "phase": "opening_browser",
             "auto_capture_attempts": 0,
             "max_auto_capture_attempts": 5,
             "awaiting_reason": "",
             "cooldown_ms": 0,
+            "cookie_attempted": False,
+            "cookie_clicked_count": 0,
         },
     }

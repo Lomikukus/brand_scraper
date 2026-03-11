@@ -2,6 +2,7 @@ let editor;
 let latestTheme = null;
 let pendingSessionId = null;
 let pollTimer = null;
+let pollRetryCount = 0;
 let progressDepth = 0;
 let latestLogoCandidates = [];
 
@@ -94,10 +95,49 @@ async function runWithProgress(title, step, action) {
   }
 }
 
+async function runWithButtonFeedback(buttonEl, loadingText, successText, action, options = {}) {
+  if (!buttonEl) {
+    return action();
+  }
+  const { restoreOnSuccess = true, restoreOnError = true, successDurationMs = 850 } = options;
+  const originalText = buttonEl.textContent;
+  buttonEl.disabled = true;
+  buttonEl.classList.remove('is-success');
+  buttonEl.classList.add('is-loading');
+  if (loadingText) {
+    buttonEl.textContent = loadingText;
+  }
+
+  try {
+    const result = await action();
+    buttonEl.classList.remove('is-loading');
+    buttonEl.classList.add('is-success');
+    if (successText) {
+      buttonEl.textContent = successText;
+    }
+    window.setTimeout(() => {
+      buttonEl.classList.remove('is-success');
+      buttonEl.textContent = originalText;
+      if (restoreOnSuccess) {
+        buttonEl.disabled = false;
+      }
+    }, successDurationMs);
+    return result;
+  } catch (error) {
+    buttonEl.classList.remove('is-loading');
+    if (restoreOnError) {
+      buttonEl.disabled = false;
+    }
+    buttonEl.textContent = originalText;
+    throw error;
+  }
+}
+
 function setPendingCapture(sessionId, instructions = '') {
   pendingSessionId = sessionId;
-  document.getElementById('capture-btn').disabled = !sessionId;
+  document.getElementById('capture-btn').disabled = true;
   document.getElementById('cancel-capture-btn').disabled = !sessionId;
+  document.getElementById('scrape-btn').disabled = !!sessionId;
   captureHintEl.textContent = sessionId
     ? `Session ${sessionId.slice(0, 8)}... ${instructions}`
     : 'No pending headed session.';
@@ -360,13 +400,30 @@ function applyScrapeResult(data) {
 function startStatusPolling() {
   if (!pendingSessionId) return;
   if (pollTimer) {
-    clearInterval(pollTimer);
+    window.clearTimeout(pollTimer);
+    pollTimer = null;
   }
+  pollRetryCount = 0;
 
-  pollTimer = setInterval(async () => {
+  const scheduleNext = (delayMs) => {
+    pollTimer = window.setTimeout(pollOnce, delayMs);
+  };
+
+  const phaseText = (phase, attempts, maxAttempts) => {
+    if (phase === 'opening_browser') return 'Opening Chromium';
+    if (phase === 'cookie_handling') return 'Accepting cookie banner';
+    if (phase === 'auto_capture') return `Auto-capture in progress (${attempts}/${maxAttempts})`;
+    if (phase === 'ai_refine') return 'Refining theme with AI';
+    if (phase === 'applying_theme') return 'Applying theme to editor';
+    return `Auto-capture in progress (${attempts}/${maxAttempts})`;
+  };
+
+  const pollOnce = async () => {
     if (!pendingSessionId) {
-      clearInterval(pollTimer);
-      pollTimer = null;
+      if (pollTimer) {
+        window.clearTimeout(pollTimer);
+        pollTimer = null;
+      }
       return;
     }
 
@@ -377,38 +434,53 @@ function startStatusPolling() {
         throw new Error(data?.error?.message || 'status check failed');
       }
 
+      pollRetryCount = 0;
       const meta = data.session_meta || data?.result?.session_meta || {};
       const attempts = meta.auto_capture_attempts || 0;
       const maxAttempts = meta.max_auto_capture_attempts || 5;
+      const phase = meta.phase || 'auto_capture';
+      updateProgress('Scraping Website', phaseText(phase, attempts, maxAttempts));
 
       if (data.result) {
-        updateProgress('Scraping Website', 'Refining theme and applying');
         setPendingCapture(null);
         applyScrapeResult({ ...data.result, session_meta: meta });
-        clearInterval(pollTimer);
-        pollTimer = null;
+        if (pollTimer) {
+          window.clearTimeout(pollTimer);
+          pollTimer = null;
+        }
         if (progressDepth === 0) hideProgress();
         return;
       }
 
       if (data.state === 'awaiting_user') {
-        updateProgress('Scraping Website', 'Waiting for user action after challenge/low-confidence capture');
+        document.getElementById('capture-btn').disabled = false;
         captureHintEl.textContent = `Awaiting user action (${attempts}/${maxAttempts} attempts): ${data.instructions || 'Complete challenge/login then capture.'}`;
       } else if (data.state === 'loading') {
-        updateProgress('Scraping Website', `Auto-capture in progress (${attempts}/${maxAttempts})`);
-        captureHintEl.textContent = `Loading: ${data.instructions || 'Waiting for stable page...'}`;
-      } else if (data.state === 'failed') {
-        setStatus(`Headed capture failed: ${data.error || data.reason || 'unknown error'}`, true);
+        document.getElementById('capture-btn').disabled = true;
+        const cookieNote = meta.cookie_clicked_count > 0 ? ` (cookie accepted ${meta.cookie_clicked_count}x)` : '';
+        captureHintEl.textContent = `Loading: ${data.instructions || 'Waiting for stable page...'}${cookieNote}`;
+      } else if (data.state === 'failed' || data.state === 'cancelled') {
+        setStatus(`Headed capture ${data.state}: ${data.error || data.reason || 'unknown error'}`, true);
         setPendingCapture(null);
-        clearInterval(pollTimer);
-        pollTimer = null;
+        if (pollTimer) {
+          window.clearTimeout(pollTimer);
+          pollTimer = null;
+        }
         if (progressDepth === 0) hideProgress();
+        return;
       }
+
+      scheduleNext(1000);
     } catch (error) {
-      setStatus(`Status polling failed: ${error.message || 'unknown error'}`, true);
-      if (progressDepth === 0) hideProgress();
+      pollRetryCount += 1;
+      const retryDelay = Math.min(4000, 1000 * (2 ** Math.min(2, pollRetryCount - 1)));
+      setStatus(`Connection issue while polling (${pollRetryCount}). Still working...`);
+      updateProgress('Scraping Website', `Reconnecting in ${Math.ceil(retryDelay / 1000)}s`);
+      scheduleNext(retryDelay);
     }
-  }, 1000);
+  };
+
+  scheduleNext(350);
 }
 
 function settingsPayloadFromForm() {
@@ -445,20 +517,22 @@ async function loadSettings() {
   }
 }
 
-async function saveSettings() {
+async function saveSettings(buttonEl) {
   setStatus('Saving settings...');
   try {
-    await runWithProgress('Saving Settings', 'Writing .env values', async () => {
-      const response = await fetch('/api/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(settingsPayloadFromForm()),
+    await runWithButtonFeedback(buttonEl, 'Saving...', 'Saved', async () => {
+      await runWithProgress('Saving Settings', 'Writing .env values', async () => {
+        const response = await fetch('/api/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(settingsPayloadFromForm()),
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data?.error?.message || 'Failed to save settings');
+        }
+        applySettingsToForm(data);
       });
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data?.error?.message || 'Failed to save settings');
-      }
-      applySettingsToForm(data);
     });
     setStatus('Settings saved to .env');
   } catch (error) {
@@ -512,27 +586,29 @@ async function loadThemes() {
       applyBtn.textContent = 'Apply';
       applyBtn.addEventListener('click', async () => {
         try {
-          await runWithProgress('Applying Theme', 'Loading saved theme', async () => {
-            const res = await fetch('/api/themes/apply', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ id: item.id }),
+          await runWithButtonFeedback(applyBtn, 'Applying...', 'Applied', async () => {
+            await runWithProgress('Applying Theme', 'Loading saved theme', async () => {
+              const res = await fetch('/api/themes/apply', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: item.id }),
+              });
+              const payload = await res.json();
+              if (!res.ok) {
+                throw new Error(payload?.error?.message || 'Failed to apply theme.');
+              }
+              latestTheme = payload.theme;
+              applyTheme(latestTheme);
+              renderPalette(payload.theme?.palette?.all || []);
+              renderLogoCandidates(
+                latestTheme?.sourceMeta?.logoUrl
+                  ? [{ url: latestTheme.sourceMeta.logoUrl, source: 'saved_theme', score: 1.0 }]
+                  : [],
+                latestTheme?.sourceMeta?.logoUrl || null
+              );
+              previewEl.textContent = JSON.stringify(clampForPreview(payload.theme), null, 2);
+              setStatus(`Applied saved theme: ${payload.name}`);
             });
-            const payload = await res.json();
-            if (!res.ok) {
-              throw new Error(payload?.error?.message || 'Failed to apply theme.');
-            }
-            latestTheme = payload.theme;
-            applyTheme(latestTheme);
-            renderPalette(payload.theme?.palette?.all || []);
-            renderLogoCandidates(
-              latestTheme?.sourceMeta?.logoUrl
-                ? [{ url: latestTheme.sourceMeta.logoUrl, source: 'saved_theme', score: 1.0 }]
-                : [],
-              latestTheme?.sourceMeta?.logoUrl || null
-            );
-            previewEl.textContent = JSON.stringify(clampForPreview(payload.theme), null, 2);
-            setStatus(`Applied saved theme: ${payload.name}`);
           });
         } catch (error) {
           setStatus(error.message || 'Failed to apply theme.', true);
@@ -545,13 +621,15 @@ async function loadThemes() {
       renameBtn.addEventListener('click', async () => {
         const name = window.prompt('New theme name:', item.name);
         if (!name) return;
-        await runWithProgress('Updating Theme', 'Renaming preset', async () => {
-          await fetch('/api/themes/rename', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id: item.id, name }),
+        await runWithButtonFeedback(renameBtn, 'Renaming...', 'Renamed', async () => {
+          await runWithProgress('Updating Theme', 'Renaming preset', async () => {
+            await fetch('/api/themes/rename', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id: item.id, name }),
+            });
+            await loadThemes();
           });
-          await loadThemes();
         });
       });
 
@@ -559,13 +637,15 @@ async function loadThemes() {
       deleteBtn.className = 'btn ghost tiny';
       deleteBtn.textContent = 'Delete';
       deleteBtn.addEventListener('click', async () => {
-        await runWithProgress('Updating Theme', 'Deleting preset', async () => {
-          await fetch('/api/themes/delete', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id: item.id }),
+        await runWithButtonFeedback(deleteBtn, 'Deleting...', 'Deleted', async () => {
+          await runWithProgress('Updating Theme', 'Deleting preset', async () => {
+            await fetch('/api/themes/delete', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id: item.id }),
+            });
+            await loadThemes();
           });
-          await loadThemes();
         });
       });
 
@@ -583,7 +663,7 @@ async function loadThemes() {
   }
 }
 
-async function saveCurrentThemeToLibrary() {
+async function saveCurrentThemeToLibrary(buttonEl) {
   if (!latestTheme) {
     setStatus('No theme available yet. Scrape first.', true);
     return;
@@ -602,25 +682,27 @@ async function saveCurrentThemeToLibrary() {
   };
 
   try {
-    await runWithProgress('Saving Theme', 'Writing to local theme library', async () => {
-      const response = await fetch('/api/themes', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+    await runWithButtonFeedback(buttonEl, 'Saving...', 'Saved', async () => {
+      await runWithProgress('Saving Theme', 'Writing to local theme library', async () => {
+        const response = await fetch('/api/themes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data?.error?.message || 'Failed to save theme');
+        }
+        setStatus(`Saved theme: ${data.name}`);
+        await loadThemes();
       });
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data?.error?.message || 'Failed to save theme');
-      }
-      setStatus(`Saved theme: ${data.name}`);
-      await loadThemes();
     });
   } catch (error) {
     setStatus(error.message || 'Failed to save theme.', true);
   }
 }
 
-async function scrapeStyles() {
+async function scrapeStyles(buttonEl) {
   const url = document.getElementById('url-input').value.trim();
   if (!url) {
     setStatus('Enter a valid URL first.', true);
@@ -631,35 +713,40 @@ async function scrapeStyles() {
   showProgress('Scraping Website', 'Opening Chromium');
 
   try {
-    const response = await fetch('/api/scrape-styles', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url }),
-    });
+    await runWithButtonFeedback(buttonEl, 'Starting...', 'Started', async () => {
+      const response = await fetch('/api/scrape-styles', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url }),
+      });
 
-    const data = await response.json();
-    if (!response.ok) {
-      throw new Error(data?.error?.message || 'Failed to scrape styles');
-    }
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.error?.message || 'Failed to scrape styles');
+      }
 
-    if (data.needs_interaction) {
-      setPendingCapture(data.session_id, data.instructions || data.next_action || 'Browser opened.');
-      updateProgress('Scraping Website', 'Auto-capture in progress');
-      setStatus('Chromium opened. Waiting for auto-capture or your manual completion.');
-      startStatusPolling();
-      return;
-    }
+      if (data.needs_interaction) {
+        setPendingCapture(data.session_id, data.instructions || data.next_action || 'Browser opened.');
+        updateProgress('Scraping Website', 'Auto-capture in progress');
+        setStatus('Chromium opened. Waiting for auto-capture or your manual completion.');
+        startStatusPolling();
+        return;
+      }
 
-    setPendingCapture(null);
-    applyScrapeResult(data);
-    hideProgress();
+      setPendingCapture(null);
+      applyScrapeResult(data);
+      hideProgress();
+    }, { restoreOnSuccess: false });
   } catch (error) {
+    if (!pendingSessionId && buttonEl) {
+      buttonEl.disabled = false;
+    }
     setStatus(error.message || 'Unexpected scrape failure.', true);
     hideProgress();
   }
 }
 
-async function completeHeadedCapture() {
+async function completeHeadedCapture(buttonEl) {
   if (!pendingSessionId) {
     setStatus('No active headed session.', true);
     return;
@@ -667,52 +754,59 @@ async function completeHeadedCapture() {
 
   setStatus('Capturing styles from headed session...');
   try {
-    await runWithProgress('Scraping Website', 'Manual capture in progress', async () => {
-      const response = await fetch('/api/scrape-session/capture', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session_id: pendingSessionId }),
+    if (pollTimer) {
+      window.clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    await runWithButtonFeedback(buttonEl, 'Capturing...', 'Captured', async () => {
+      await runWithProgress('Scraping Website', 'Manual capture in progress', async () => {
+        const response = await fetch('/api/scrape-session/capture', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: pendingSessionId }),
+        });
+
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data?.error?.message || 'Headed capture failed');
+        }
+
+        setPendingCapture(null);
+        applyScrapeResult(data);
       });
-
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data?.error?.message || 'Headed capture failed');
-      }
-
-      setPendingCapture(null);
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-      }
-      applyScrapeResult(data);
-    });
+    }, { restoreOnSuccess: false });
   } catch (error) {
     setStatus(error.message || 'Headed capture failed.', true);
+    if (pendingSessionId) {
+      startStatusPolling();
+    }
   }
 }
 
-async function cancelHeadedCapture() {
+async function cancelHeadedCapture(buttonEl) {
   if (!pendingSessionId) return;
   try {
-    await runWithProgress('Cancelling', 'Closing headed scrape session', async () => {
-      await fetch('/api/scrape-session/cancel', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session_id: pendingSessionId }),
+    await runWithButtonFeedback(buttonEl, 'Cancelling...', 'Cancelled', async () => {
+      await runWithProgress('Cancelling', 'Closing headed scrape session', async () => {
+        await fetch('/api/scrape-session/cancel', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: pendingSessionId }),
+        });
       });
-    });
+    }, { restoreOnSuccess: false });
   } catch (_err) {
     // no-op
   }
   if (pollTimer) {
-    clearInterval(pollTimer);
+    window.clearTimeout(pollTimer);
     pollTimer = null;
   }
   setPendingCapture(null);
   setStatus('Headed capture cancelled.');
 }
 
-async function applyPromptEdit() {
+async function applyPromptEdit(buttonEl) {
   if (!editor) {
     setStatus('Editor not ready.', true);
     return;
@@ -727,64 +821,68 @@ async function applyPromptEdit() {
   setStatus('Applying prompt edit...');
 
   try {
-    await runWithProgress('Applying Prompt', 'Generating structured edits', async () => {
-      const response = await fetch('/api/prompt-edit-email', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          html: editor.getHtml(),
-          css: editor.getCss(),
-          theme: latestTheme || {},
-          prompt,
-        }),
+    await runWithButtonFeedback(buttonEl, 'Applying...', 'Applied', async () => {
+      await runWithProgress('Applying Prompt', 'Generating structured edits', async () => {
+        const response = await fetch('/api/prompt-edit-email', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            html: editor.getHtml(),
+            css: editor.getCss(),
+            theme: latestTheme || {},
+            prompt,
+          }),
+        });
+
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data?.error?.message || 'Prompt edit failed');
+        }
+
+        editor.setComponents(data.preview_html || editor.getHtml());
+        editor.setStyle(data.preview_css || editor.getCss());
+        if (latestTheme) {
+          applyTheme(latestTheme);
+        }
+
+        setProviderStatus(data.provider_configured || 'off', data.provider_used || data.provider || 'off', data.provider_warnings || data.warnings || []);
+
+        const operationsCount = Array.isArray(data.operations) ? data.operations.length : 0;
+        setStatus(`Prompt applied via ${data.provider_used || data.provider || 'deterministic'} (${operationsCount} operations).`);
       });
-
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data?.error?.message || 'Prompt edit failed');
-      }
-
-      editor.setComponents(data.preview_html || editor.getHtml());
-      editor.setStyle(data.preview_css || editor.getCss());
-      if (latestTheme) {
-        applyTheme(latestTheme);
-      }
-
-      setProviderStatus(data.provider_configured || 'off', data.provider_used || data.provider || 'off', data.provider_warnings || data.warnings || []);
-
-      const operationsCount = Array.isArray(data.operations) ? data.operations.length : 0;
-      setStatus(`Prompt applied via ${data.provider_used || data.provider || 'deterministic'} (${operationsCount} operations).`);
     });
   } catch (error) {
     setStatus(error.message || 'Prompt edit failed.', true);
   }
 }
 
-async function exportEmail() {
+async function exportEmail(buttonEl) {
   if (!editor) return;
 
   setStatus('Exporting inlined HTML...');
 
   try {
-    await runWithProgress('Exporting', 'Inlining CSS and saving HTML', async () => {
-      const payload = {
-        html: editor.getHtml(),
-        css: editor.getCss(),
-        options: { tableSafe: true },
-      };
+    await runWithButtonFeedback(buttonEl, 'Exporting...', 'Exported', async () => {
+      await runWithProgress('Exporting', 'Inlining CSS and saving HTML', async () => {
+        const payload = {
+          html: editor.getHtml(),
+          css: editor.getCss(),
+          options: { tableSafe: true },
+        };
 
-      const response = await fetch('/api/export-email-save', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        const response = await fetch('/api/export-email-save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data?.error?.message || 'Export failed');
+        }
+
+        setStatus(`Export complete. Saved: ${data.path || 'Downloads folder'}`);
       });
-
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data?.error?.message || 'Export failed');
-      }
-
-      setStatus(`Export complete. Saved: ${data.path || 'Downloads folder'}`);
     });
   } catch (error) {
     setStatus(error.message || 'Export failed.', true);
@@ -840,7 +938,7 @@ window.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  document.getElementById('scrape-btn').addEventListener('click', scrapeStyles);
+  document.getElementById('scrape-btn').addEventListener('click', (event) => scrapeStyles(event.currentTarget));
   document.getElementById('apply-btn').addEventListener('click', () => {
     if (!latestTheme) {
       setStatus('Scrape a URL first to apply theme.', true);
@@ -849,10 +947,10 @@ window.addEventListener('DOMContentLoaded', () => {
     applyTheme(latestTheme);
     setStatus('Theme applied to editor styles.');
   });
-  document.getElementById('capture-btn').addEventListener('click', completeHeadedCapture);
-  document.getElementById('cancel-capture-btn').addEventListener('click', cancelHeadedCapture);
-  document.getElementById('save-theme-btn').addEventListener('click', saveCurrentThemeToLibrary);
-  document.getElementById('prompt-btn').addEventListener('click', applyPromptEdit);
-  document.getElementById('export-btn').addEventListener('click', exportEmail);
-  document.getElementById('save-settings-btn').addEventListener('click', saveSettings);
+  document.getElementById('capture-btn').addEventListener('click', (event) => completeHeadedCapture(event.currentTarget));
+  document.getElementById('cancel-capture-btn').addEventListener('click', (event) => cancelHeadedCapture(event.currentTarget));
+  document.getElementById('save-theme-btn').addEventListener('click', (event) => saveCurrentThemeToLibrary(event.currentTarget));
+  document.getElementById('prompt-btn').addEventListener('click', (event) => applyPromptEdit(event.currentTarget));
+  document.getElementById('export-btn').addEventListener('click', (event) => exportEmail(event.currentTarget));
+  document.getElementById('save-settings-btn').addEventListener('click', (event) => saveSettings(event.currentTarget));
 });

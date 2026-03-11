@@ -120,6 +120,27 @@ select {
   padding: 10px 12px;
   font-weight: 700;
   cursor: pointer;
+  transition: transform 0.08s ease, filter 0.16s ease, box-shadow 0.16s ease;
+}
+
+.btn:active {
+  transform: translateY(1px);
+}
+
+.btn.is-loading {
+  opacity: 0.82;
+  cursor: wait;
+  filter: saturate(0.7);
+}
+
+.btn.is-success {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22), 0 0 0 2px rgba(16, 185, 129, 0.2);
+  filter: saturate(1.1);
+}
+
+.btn:disabled {
+  opacity: 0.62;
+  cursor: not-allowed;
 }
 
 .btn.primary {

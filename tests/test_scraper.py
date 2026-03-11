@@ -4,6 +4,7 @@ import pytest
 
 from app.services.scraper import (
     ScrapeFailure,
+    _compact_ai_signals,
     _extract_static_signals,
     capture_scrape_session,
     scrape_session_status,
@@ -50,6 +51,72 @@ def test_scrape_session_status_pending(monkeypatch):
     status = scrape_session_status("sess-1")
     assert status["state"] == "loading"
     assert "session_meta" in status
+
+
+def test_scrape_session_status_session_not_found_returns_failed(monkeypatch):
+    monkeypatch.setattr(
+        "app.services.scraper.SESSION_MANAGER.status",
+        lambda _sid: {"ok": False, "state": "not_found", "error": "session_not_found"},
+    )
+    monkeypatch.setattr("app.services.scraper.SESSION_MANAGER.consume_if_done", lambda _sid: None)
+
+    status = scrape_session_status("missing")
+    assert status["state"] == "failed"
+    assert status["reason"] == "session_not_found"
+    assert status["session_meta"]["phase"] == "expired"
+
+
+def test_scrape_session_status_uses_cached_terminal_payload(monkeypatch):
+    cached = {
+        "ok": True,
+        "cached": True,
+        "state": "auto_captured",
+        "result": {
+            "engine": "playwright_headed",
+            "colors": ["#112233"] * 20,
+            "fonts": ["Arial"] * 5,
+            "buttons": [{"background": "#112233", "area": 500}],
+            "tokens": [{"name": "brand", "value": "#112233"}],
+            "meta_colors": [],
+            "page_url": "https://example.com",
+        },
+        "session_meta": {"state": "auto_captured", "phase": "auto_capture", "auto_capture_attempts": 2},
+    }
+    monkeypatch.setattr("app.services.scraper.SESSION_MANAGER.status", lambda _sid: cached)
+    monkeypatch.setattr("app.services.scraper.SESSION_MANAGER.consume_if_done", lambda _sid: None)
+    monkeypatch.setattr(
+        "app.services.scraper.refine_theme_with_ai",
+        lambda raw, base: {
+            "theme": base,
+            "confidence_delta": 0.0,
+            "provider": "off",
+            "provider_configured": "cloud",
+            "provider_used": "off",
+            "provider_warnings": ["Provider cloud unavailable in environment."],
+            "warnings": [],
+            "explanations": [],
+            "alternatives": [],
+        },
+    )
+    monkeypatch.setattr(
+        "app.services.scraper._extract_static_signals",
+        lambda _url: {
+            "engine": "requests_bs4",
+            "colors": ["#EEEEEE"],
+            "fonts": ["Arial"],
+            "buttons": [],
+            "tokens": [],
+            "meta_colors": [],
+            "favicon": None,
+            "logo_candidates": [],
+            "logo_url": None,
+        },
+    )
+
+    status = scrape_session_status("sess-cached")
+    assert status["state"] == "auto_captured"
+    assert "result" in status
+    assert status["result"]["session_meta"]["phase"] == "applying_theme"
 
 
 
@@ -218,3 +285,19 @@ def test_extract_static_signals_button_icon(monkeypatch):
     signals = _extract_static_signals("https://example.com")
     assert signals["buttons"]
     assert signals["buttons"][0]["iconSvgDataUri"].startswith("data:image/svg+xml;utf8,")
+
+
+def test_compact_ai_signals_trims_large_payloads():
+    raw = {
+        "colors": [f"#{i:06X}" for i in range(60)],
+        "fonts": [f"Font{i}" for i in range(20)],
+        "buttons": [{"background": "#000000"} for _ in range(10)],
+        "tokens": [{"name": f"c{i}", "value": "#000000"} for i in range(50)],
+        "logos": [{"url": f"https://example.com/{i}.png", "source": "logo_selector", "score": 0.8} for i in range(20)],
+    }
+    compact = _compact_ai_signals(raw)
+    assert len(compact["colors"]) <= 24
+    assert len(compact["fonts"]) <= 10
+    assert len(compact["buttons"]) <= 4
+    assert len(compact["tokens"]) <= 20
+    assert len(compact["logos"]) <= 10

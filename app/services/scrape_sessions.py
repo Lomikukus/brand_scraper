@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import queue
+import re
 import sys
 import threading
 import time
@@ -27,6 +28,7 @@ class SessionWorker:
 
     def __post_init__(self) -> None:
         self.state = _STATE_LOADING
+        self.phase = "opening_browser"
         self.reason = "initializing"
         self.instructions = "Browser is opening..."
         self.error: str | None = None
@@ -35,6 +37,8 @@ class SessionWorker:
         self.max_auto_capture_attempts = 5
         self.awaiting_reason = ""
         self.next_auto_capture_eta_ms = 0
+        self.cookie_attempted = False
+        self.cookie_clicked_count = 0
 
         self._commands: queue.Queue[tuple[str, dict[str, Any], queue.Queue[dict[str, Any]]]] = queue.Queue()
         self._thread = threading.Thread(target=self._run, name=f"scrape-session-{self.session_id}", daemon=True)
@@ -59,10 +63,13 @@ class SessionWorker:
     def _session_meta(self) -> dict[str, Any]:
         return {
             "state": self.state,
+            "phase": self.phase,
             "auto_capture_attempts": self.auto_capture_attempts,
             "max_auto_capture_attempts": self.max_auto_capture_attempts,
             "awaiting_reason": self.awaiting_reason,
             "cooldown_ms": self.next_auto_capture_eta_ms,
+            "cookie_attempted": self.cookie_attempted,
+            "cookie_clicked_count": self.cookie_clicked_count,
         }
 
     def status_snapshot(self) -> dict[str, Any]:
@@ -282,6 +289,61 @@ class SessionWorker:
         except Exception:
             pass
 
+    def _auto_accept_cookies(self) -> None:
+        if self._page is None:
+            return
+
+        self.phase = "cookie_handling"
+        self.cookie_attempted = True
+        click_count = 0
+        selectors = [
+            "button#onetrust-accept-btn-handler",
+            "button[aria-label*='accept' i]",
+            "button[id*='accept' i]",
+            "button[class*='accept' i]",
+            "button[data-testid*='accept' i]",
+            "button[title*='accept' i]",
+            "[role='button'][aria-label*='accept' i]",
+        ]
+        text_terms = [
+            "accept",
+            "accept all",
+            "i agree",
+            "allow all",
+            "agree",
+            "ok",
+            "got it",
+            "alle akzeptieren",
+            "zustimmen",
+            "akzeptieren",
+        ]
+        try:
+            for selector in selectors:
+                if click_count >= 2:
+                    break
+                locator = self._page.locator(selector).first
+                if locator.count() > 0 and locator.is_visible():
+                    locator.click(timeout=800)
+                    click_count += 1
+                    self._page.wait_for_timeout(180)
+        except Exception:
+            pass
+
+        if click_count < 1:
+            for term in text_terms:
+                if click_count >= 2:
+                    break
+                try:
+                    loc = self._page.get_by_role("button", name=re.compile(term, re.IGNORECASE)).first
+                    if loc.count() > 0 and loc.is_visible():
+                        loc.click(timeout=800)
+                        click_count += 1
+                        self._page.wait_for_timeout(180)
+                except Exception:
+                    continue
+
+        self.cookie_clicked_count = click_count
+
     def _cleanup(self) -> None:
         self._save_storage_state()
         for obj_name in ["_page", "_context", "_browser", "_playwright"]:
@@ -308,6 +370,7 @@ class SessionWorker:
 
         if command == "capture":
             try:
+                self.phase = "auto_capture"
                 self._page.wait_for_timeout(500)
                 self.result = self._extract_signals_from_page()
                 self.state = _STATE_CAPTURED
@@ -321,6 +384,7 @@ class SessionWorker:
 
         if command == "cancel":
             self.state = _STATE_CANCELLED
+            self.phase = "cancelled"
             self.reason = "cancelled"
             response_q.put({"ok": True, "state": self.state, "session_meta": self._session_meta()})
             self._stop_event.set()
@@ -332,6 +396,7 @@ class SessionWorker:
     def _try_auto_capture_once(self) -> None:
         if self.state != _STATE_LOADING:
             return
+        self.phase = "auto_capture"
         if self.auto_capture_attempts >= self.max_auto_capture_attempts:
             self.state = _STATE_AWAITING_USER
             self.awaiting_reason = "low_quality_auto_capture"
@@ -364,6 +429,7 @@ class SessionWorker:
             if self._has_sufficient_capture_quality(payload):
                 self.result = payload
                 self.state = _STATE_AUTO_CAPTURED
+                self.phase = "auto_capture"
                 self.reason = "stable_auto_capture"
                 self.instructions = "Styles auto-captured."
                 self.next_auto_capture_eta_ms = 0
@@ -400,9 +466,12 @@ class SessionWorker:
 
             self._page = self._context.new_page()
             self._page.goto(self.url, wait_until="domcontentloaded", timeout=45000)
+            self.phase = "cookie_handling"
+            self._auto_accept_cookies()
             self.instructions = "Chromium opened. Auto-capture running..."
             self.state = _STATE_LOADING
             self.reason = "page_loaded"
+            self.phase = "auto_capture"
 
             next_try_at = time.time()
             while not self._stop_event.is_set():
@@ -428,6 +497,14 @@ class ScrapeSessionManager:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._sessions: dict[str, SessionWorker] = {}
+        self._completed: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._completed_ttl_s = 60.0
+
+    def _prune_completed_locked(self) -> None:
+        now = time.time()
+        expired = [sid for sid, (ts, _payload) in self._completed.items() if now - ts > self._completed_ttl_s]
+        for sid in expired:
+            self._completed.pop(sid, None)
 
     def _storage_root(self) -> Path:
         if getattr(sys, "frozen", False):
@@ -465,9 +542,14 @@ class ScrapeSessionManager:
 
     def status(self, session_id: str) -> dict[str, Any]:
         worker = self._get(session_id)
-        if worker is None:
-            return {"ok": False, "error": "session_not_found", "state": "not_found"}
-        return worker.request("status")
+        if worker is not None:
+            return worker.request("status")
+        with self._lock:
+            self._prune_completed_locked()
+            done = self._completed.get(session_id)
+        if done is not None:
+            return {"ok": True, **done[1], "cached": True}
+        return {"ok": False, "error": "session_not_found", "state": "not_found"}
 
     def capture(self, session_id: str) -> dict[str, Any]:
         worker = self._get(session_id)
@@ -479,7 +561,9 @@ class ScrapeSessionManager:
         with self._lock:
             worker = self._sessions.pop(session_id, None)
         if worker is None:
-            return False
+            with self._lock:
+                self._prune_completed_locked()
+                return self._completed.pop(session_id, None) is not None
         worker.request("cancel", {}, timeout_s=5)
         return True
 
@@ -494,19 +578,23 @@ class ScrapeSessionManager:
 
         with self._lock:
             self._sessions.pop(session_id, None)
-
         if snap["state"] in {_STATE_AUTO_CAPTURED, _STATE_CAPTURED} and isinstance(snap.get("result"), dict):
-            return {
+            payload = {
                 "ok": True,
                 "state": snap["state"],
                 "result": snap["result"],
                 "reason": snap.get("reason", ""),
                 "session_meta": snap.get("session_meta", {}),
             }
-
-        return {
-            "ok": False,
-            "state": snap["state"],
-            "error": snap.get("error", "session_ended"),
-            "session_meta": snap.get("session_meta", {}),
-        }
+        else:
+            payload = {
+                "ok": False,
+                "state": snap["state"],
+                "error": snap.get("error", "session_ended"),
+                "session_meta": snap.get("session_meta", {}),
+            }
+        with self._lock:
+            self._prune_completed_locked()
+            self._completed[session_id] = (time.time(), payload)
+        worker.request("cancel", {}, timeout_s=5)
+        return payload
