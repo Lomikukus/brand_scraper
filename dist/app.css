@@ -207,6 +207,60 @@ select {
   gap: 6px;
 }
 
+.progress-overlay {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 9999;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(8px);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.progress-overlay.visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.progress-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: rgba(15, 23, 42, 0.95);
+  color: #f8fafc;
+  border-radius: 12px;
+  padding: 12px 14px;
+  min-width: 280px;
+  box-shadow: 0 10px 32px rgba(15, 23, 42, 0.35);
+}
+
+.progress-spinner {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  border-top-color: #ffffff;
+  animation: spin 0.9s linear infinite;
+  flex-shrink: 0;
+}
+
+.progress-title {
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.progress-step {
+  font-size: 12px;
+  color: #cbd5e1;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 #gjs {
   height: 100%;
 }

@@ -4,6 +4,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 import re
 
+DEFAULT_EMAIL_CSS = """
+a.button, .button, .btn-primary, .btn-secondary, button, [role="button"] {
+  text-align: center !important;
+}
+"""
+
 
 def _email_shell(body_html: str, css: str) -> str:
     return f"""<!DOCTYPE html>
@@ -70,7 +76,7 @@ def _unique_path(directory: Path, filename: str) -> Path:
 
 def export_email_html(html: str, css: str) -> dict[str, str]:
     safe_html = html or ""
-    safe_css = css or ""
+    safe_css = f"{css or ''}\n{DEFAULT_EMAIL_CSS}"
     combined = _email_shell(safe_html, safe_css)
     inlined = _inline_with_juice(combined)
 

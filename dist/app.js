@@ -2,6 +2,7 @@ let editor;
 let latestTheme = null;
 let pendingSessionId = null;
 let pollTimer = null;
+let progressDepth = 0;
 
 const statusEl = document.getElementById('status');
 const previewEl = document.getElementById('theme-preview');
@@ -9,6 +10,13 @@ const paletteEl = document.getElementById('palette');
 const blockListEl = document.getElementById('block-list');
 const captureHintEl = document.getElementById('capture-hint');
 const themesListEl = document.getElementById('themes-list');
+const progressOverlayEl = document.getElementById('progress-overlay');
+const progressTitleEl = document.getElementById('progress-title');
+const progressStepEl = document.getElementById('progress-step');
+
+const THEME_BLOCK_START = '/*__ACTIVE_THEME_START__*/';
+const THEME_BLOCK_END = '/*__ACTIVE_THEME_END__*/';
+const LOGO_BLOCK_MARKER = 'data-company-logo-block';
 
 const QUICK_BLOCKS = [
   { label: 'Heading', content: '<h2 style="margin:0 0 12px;">New section title</h2>' },
@@ -44,6 +52,37 @@ function setStatus(message, isError = false) {
   statusEl.style.color = isError ? '#8b1d2c' : '#2f3d57';
 }
 
+function showProgress(title = 'Working...', step = 'Please wait...') {
+  if (!progressOverlayEl) return;
+  progressTitleEl.textContent = title;
+  progressStepEl.textContent = step;
+  progressOverlayEl.classList.add('visible');
+}
+
+function updateProgress(title, step) {
+  if (!progressOverlayEl) return;
+  if (title) progressTitleEl.textContent = title;
+  if (step) progressStepEl.textContent = step;
+}
+
+function hideProgress() {
+  if (!progressOverlayEl) return;
+  progressOverlayEl.classList.remove('visible');
+}
+
+async function runWithProgress(title, step, action) {
+  progressDepth += 1;
+  showProgress(title, step);
+  try {
+    return await action();
+  } finally {
+    progressDepth = Math.max(0, progressDepth - 1);
+    if (progressDepth === 0) {
+      hideProgress();
+    }
+  }
+}
+
 function setPendingCapture(sessionId, instructions = '') {
   pendingSessionId = sessionId;
   document.getElementById('capture-btn').disabled = !sessionId;
@@ -53,19 +92,127 @@ function setPendingCapture(sessionId, instructions = '') {
     : 'No pending headed session.';
 }
 
+function stripManagedThemeCss(css) {
+  if (!css) return '';
+  const pattern = new RegExp(`${THEME_BLOCK_START}[\\s\\S]*?${THEME_BLOCK_END}`, 'g');
+  return css.replace(pattern, '').trim();
+}
+
+function buildThemeCss(theme) {
+  const bodyFont = theme?.typography?.bodyFont || 'Arial';
+  const headingFont = theme?.typography?.headingFont || bodyFont;
+  const secondary = theme?.palette?.secondary || '#111111';
+  const primary = theme?.buttonPrimary || {};
+  const secondaryBtn = theme?.buttonSecondary || {};
+
+  return `
+    body { font-family: ${bodyFont}, Arial, sans-serif; color: ${secondary}; }
+    h1, h2, h3, h4 { font-family: ${headingFont}, Arial, sans-serif; }
+    a.button, .btn-primary {
+      background: ${primary.background || '#0A84FF'};
+      color: ${primary.textColor || '#FFFFFF'};
+      border-radius: ${primary.borderRadius || '6px'};
+      border: ${primary.border || 'none'};
+      padding: ${primary.padding || '12px 20px'};
+      display: inline-block;
+      text-decoration: none;
+      text-align: center !important;
+    }
+    .btn-secondary {
+      background: ${secondaryBtn.background || 'transparent'};
+      color: ${secondaryBtn.textColor || '#0A84FF'};
+      border-radius: ${secondaryBtn.borderRadius || '6px'};
+      border: ${secondaryBtn.border || '1px solid #0A84FF'};
+      padding: ${secondaryBtn.padding || '12px 20px'};
+      display: inline-block;
+      text-decoration: none;
+      text-align: center !important;
+    }
+    button, [role='button'] { text-align: center !important; }
+  `;
+}
+
+function upsertThemeCss(themeCss) {
+  if (!editor) return;
+  const baseCss = stripManagedThemeCss(editor.getCss());
+  editor.setStyle(`${baseCss}\n${THEME_BLOCK_START}\n${themeCss}\n${THEME_BLOCK_END}`);
+}
+
+function escapeAttr(value) {
+  return String(value || '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+}
+
+function upsertLogoFooter(theme) {
+  if (!editor) return;
+
+  const logoUrl = theme?.sourceMeta?.logoUrl;
+  const html = editor.getHtml() || '';
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(html, 'text/html');
+  let block = doc.querySelector(`[${LOGO_BLOCK_MARKER}]`);
+
+  if (!logoUrl) {
+    if (block) {
+      block.remove();
+      editor.setComponents(doc.body.innerHTML);
+    }
+    return;
+  }
+
+  const safeLogo = escapeAttr(logoUrl);
+  const logoMarkup = `
+    <tr>
+      <td align="center" style="padding-top:16px;">
+        <img src="${safeLogo}" alt="Company Logo" style="display:block;max-width:160px;width:100%;height:auto;margin:0 auto;" />
+      </td>
+    </tr>
+  `;
+
+  if (!block) {
+    block = doc.createElement('table');
+    block.setAttribute(LOGO_BLOCK_MARKER, 'true');
+    block.setAttribute('width', '100%');
+    block.setAttribute('cellpadding', '0');
+    block.setAttribute('cellspacing', '0');
+    block.setAttribute('border', '0');
+    block.innerHTML = logoMarkup;
+    doc.body.appendChild(block);
+  } else {
+    block.innerHTML = logoMarkup;
+  }
+
+  editor.setComponents(doc.body.innerHTML);
+}
+
+function applyTheme(theme) {
+  if (!editor || !theme) return;
+
+  const rootCss = buildThemeCss(theme);
+  upsertThemeCss(rootCss);
+  upsertLogoFooter(theme);
+  document.documentElement.style.setProperty('--primary', theme?.palette?.primary || '#0A84FF');
+}
+
 function applyScrapeResult(data) {
   latestTheme = data.theme;
+  applyTheme(latestTheme);
+
   previewEl.textContent = JSON.stringify(
     {
       confidence: data.confidence,
       engine_chain: data.engine_chain,
       evidence: data.evidence,
+      logo_url: data.logo_url || data?.theme?.sourceMeta?.logoUrl || null,
       theme: data.theme,
     },
     null,
     2
   );
-  renderPalette(data.colors || []);
+  renderPalette(data.colors || data?.theme?.palette?.all || []);
 
   const warningText = (data.warnings || []).join(' | ');
   const confidenceText = typeof data.confidence === 'number' ? `confidence ${(data.confidence * 100).toFixed(0)}%` : '';
@@ -97,25 +244,33 @@ function startStatusPolling() {
       }
 
       if (data.result) {
+        updateProgress('Scraping Website', 'Refining theme');
         setPendingCapture(null);
         applyScrapeResult(data.result);
+        updateProgress('Scraping Website', 'Applying theme');
         clearInterval(pollTimer);
         pollTimer = null;
+        if (progressDepth === 0) hideProgress();
         return;
       }
 
       if (data.state === 'awaiting_user') {
+        updateProgress('Scraping Website', 'Waiting for user to solve challenge/captcha');
         captureHintEl.textContent = `Awaiting user action: ${data.instructions || 'Complete challenge/login then capture.'}`;
       } else if (data.state === 'loading') {
+        updateProgress('Scraping Website', 'Checking challenge');
+        updateProgress('Scraping Website', 'Extracting styles');
         captureHintEl.textContent = `Loading: ${data.instructions || 'Waiting for stable page...'}`;
       } else if (data.state === 'failed') {
         setStatus(`Headed capture failed: ${data.error || data.reason || 'unknown error'}`, true);
         setPendingCapture(null);
         clearInterval(pollTimer);
         pollTimer = null;
+        if (progressDepth === 0) hideProgress();
       }
     } catch (error) {
       setStatus(`Status polling failed: ${error.message || 'unknown error'}`, true);
+      if (progressDepth === 0) hideProgress();
     }
   }, 1200);
 }
@@ -156,16 +311,18 @@ async function loadSettings() {
 async function saveSettings() {
   setStatus('Saving settings...');
   try {
-    const response = await fetch('/api/settings', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(settingsPayloadFromForm()),
+    await runWithProgress('Saving Settings', 'Writing .env values', async () => {
+      const response = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(settingsPayloadFromForm()),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.error?.message || 'Failed to save settings');
+      }
+      applySettingsToForm(data);
     });
-    const data = await response.json();
-    if (!response.ok) {
-      throw new Error(data?.error?.message || 'Failed to save settings');
-    }
-    applySettingsToForm(data);
     setStatus('Settings saved to .env');
   } catch (error) {
     setStatus(`Settings save failed: ${error.message || 'unknown error'}`, true);
@@ -201,36 +358,6 @@ function renderPalette(colors = []) {
   });
 }
 
-function applyTheme(theme) {
-  if (!editor || !theme) return;
-
-  const rootCss = `
-    body { font-family: ${theme.typography.bodyFont}, Arial, sans-serif; color: ${theme.palette.secondary}; }
-    h1, h2, h3, h4 { font-family: ${theme.typography.headingFont}, Arial, sans-serif; }
-    a.button, .btn-primary {
-      background: ${theme.buttonPrimary.background};
-      color: ${theme.buttonPrimary.textColor};
-      border-radius: ${theme.buttonPrimary.borderRadius};
-      border: ${theme.buttonPrimary.border};
-      padding: ${theme.buttonPrimary.padding};
-      display: inline-block;
-      text-decoration: none;
-    }
-    .btn-secondary {
-      background: ${theme.buttonSecondary.background};
-      color: ${theme.buttonSecondary.textColor};
-      border-radius: ${theme.buttonSecondary.borderRadius};
-      border: ${theme.buttonSecondary.border};
-      padding: ${theme.buttonSecondary.padding};
-      display: inline-block;
-      text-decoration: none;
-    }
-  `;
-
-  editor.setStyle(`${editor.getCss()}\n${rootCss}`);
-  document.documentElement.style.setProperty('--primary', theme.palette.primary);
-}
-
 async function loadThemes() {
   try {
     const response = await fetch('/api/themes');
@@ -247,20 +374,26 @@ async function loadThemes() {
       applyBtn.className = 'btn ghost tiny';
       applyBtn.textContent = 'Apply';
       applyBtn.addEventListener('click', async () => {
-        const res = await fetch('/api/themes/apply', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: item.id }),
-        });
-        const payload = await res.json();
-        if (!res.ok) {
-          setStatus(payload?.error?.message || 'Failed to apply theme.', true);
-          return;
+        try {
+          await runWithProgress('Applying Theme', 'Loading saved theme', async () => {
+            const res = await fetch('/api/themes/apply', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id: item.id }),
+            });
+            const payload = await res.json();
+            if (!res.ok) {
+              throw new Error(payload?.error?.message || 'Failed to apply theme.');
+            }
+            latestTheme = payload.theme;
+            applyTheme(latestTheme);
+            renderPalette(payload.theme?.palette?.all || []);
+            previewEl.textContent = JSON.stringify(payload.theme, null, 2);
+            setStatus(`Applied saved theme: ${payload.name}`);
+          });
+        } catch (error) {
+          setStatus(error.message || 'Failed to apply theme.', true);
         }
-        latestTheme = payload.theme;
-        renderPalette(payload.theme?.palette?.all || []);
-        previewEl.textContent = JSON.stringify(payload.theme, null, 2);
-        setStatus(`Applied saved theme: ${payload.name}`);
       });
 
       const renameBtn = document.createElement('button');
@@ -269,24 +402,28 @@ async function loadThemes() {
       renameBtn.addEventListener('click', async () => {
         const name = window.prompt('New theme name:', item.name);
         if (!name) return;
-        await fetch('/api/themes/rename', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: item.id, name }),
+        await runWithProgress('Updating Theme', 'Renaming preset', async () => {
+          await fetch('/api/themes/rename', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: item.id, name }),
+          });
+          await loadThemes();
         });
-        loadThemes();
       });
 
       const deleteBtn = document.createElement('button');
       deleteBtn.className = 'btn ghost tiny';
       deleteBtn.textContent = 'Delete';
       deleteBtn.addEventListener('click', async () => {
-        await fetch('/api/themes/delete', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: item.id }),
+        await runWithProgress('Updating Theme', 'Deleting preset', async () => {
+          await fetch('/api/themes/delete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: item.id }),
+          });
+          await loadThemes();
         });
-        loadThemes();
       });
 
       const actions = document.createElement('div');
@@ -317,21 +454,24 @@ async function saveCurrentThemeToLibrary() {
       source_url: latestTheme?.sourceMeta?.url || '',
       confidence: latestTheme?.sourceMeta?.confidence || null,
       engine: latestTheme?.sourceMeta?.engine || 'unknown',
+      logo_url: latestTheme?.sourceMeta?.logoUrl || null,
     },
   };
 
   try {
-    const response = await fetch('/api/themes', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+    await runWithProgress('Saving Theme', 'Writing to local theme library', async () => {
+      const response = await fetch('/api/themes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.error?.message || 'Failed to save theme');
+      }
+      setStatus(`Saved theme: ${data.name}`);
+      await loadThemes();
     });
-    const data = await response.json();
-    if (!response.ok) {
-      throw new Error(data?.error?.message || 'Failed to save theme');
-    }
-    setStatus(`Saved theme: ${data.name}`);
-    loadThemes();
   } catch (error) {
     setStatus(error.message || 'Failed to save theme.', true);
   }
@@ -345,6 +485,7 @@ async function scrapeStyles() {
   }
 
   setStatus('Starting headed scrape...');
+  showProgress('Scraping Website', 'Opening Chromium');
 
   try {
     const response = await fetch('/api/scrape-styles', {
@@ -360,6 +501,7 @@ async function scrapeStyles() {
 
     if (data.needs_interaction) {
       setPendingCapture(data.session_id, data.instructions || data.next_action || 'Browser opened.');
+      updateProgress('Scraping Website', 'Waiting for page');
       setStatus('Chromium opened. Waiting for auto-capture or your manual completion.');
       startStatusPolling();
       return;
@@ -367,8 +509,10 @@ async function scrapeStyles() {
 
     setPendingCapture(null);
     applyScrapeResult(data);
+    hideProgress();
   } catch (error) {
     setStatus(error.message || 'Unexpected scrape failure.', true);
+    hideProgress();
   }
 }
 
@@ -380,23 +524,25 @@ async function completeHeadedCapture() {
 
   setStatus('Capturing styles from headed session...');
   try {
-    const response = await fetch('/api/scrape-session/capture', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id: pendingSessionId }),
+    await runWithProgress('Scraping Website', 'Extracting styles from live page', async () => {
+      const response = await fetch('/api/scrape-session/capture', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: pendingSessionId }),
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.error?.message || 'Headed capture failed');
+      }
+
+      setPendingCapture(null);
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      applyScrapeResult(data);
     });
-
-    const data = await response.json();
-    if (!response.ok) {
-      throw new Error(data?.error?.message || 'Headed capture failed');
-    }
-
-    setPendingCapture(null);
-    if (pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
-    applyScrapeResult(data);
   } catch (error) {
     setStatus(error.message || 'Headed capture failed.', true);
   }
@@ -405,10 +551,12 @@ async function completeHeadedCapture() {
 async function cancelHeadedCapture() {
   if (!pendingSessionId) return;
   try {
-    await fetch('/api/scrape-session/cancel', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id: pendingSessionId }),
+    await runWithProgress('Cancelling', 'Closing headed scrape session', async () => {
+      await fetch('/api/scrape-session/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: pendingSessionId }),
+      });
     });
   } catch (_err) {
     // no-op
@@ -436,27 +584,32 @@ async function applyPromptEdit() {
   setStatus('Applying prompt edit...');
 
   try {
-    const response = await fetch('/api/prompt-edit-email', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        html: editor.getHtml(),
-        css: editor.getCss(),
-        theme: latestTheme || {},
-        prompt,
-      }),
+    await runWithProgress('Applying Prompt', 'Generating structured edits', async () => {
+      const response = await fetch('/api/prompt-edit-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          html: editor.getHtml(),
+          css: editor.getCss(),
+          theme: latestTheme || {},
+          prompt,
+        }),
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.error?.message || 'Prompt edit failed');
+      }
+
+      editor.setComponents(data.preview_html || editor.getHtml());
+      editor.setStyle(data.preview_css || editor.getCss());
+      if (latestTheme) {
+        applyTheme(latestTheme);
+      }
+
+      const operationsCount = Array.isArray(data.operations) ? data.operations.length : 0;
+      setStatus(`Prompt applied via ${data.provider || 'deterministic'} (${operationsCount} operations).`);
     });
-
-    const data = await response.json();
-    if (!response.ok) {
-      throw new Error(data?.error?.message || 'Prompt edit failed');
-    }
-
-    editor.setComponents(data.preview_html || editor.getHtml());
-    editor.setStyle(data.preview_css || editor.getCss());
-
-    const operationsCount = Array.isArray(data.operations) ? data.operations.length : 0;
-    setStatus(`Prompt applied via ${data.provider || 'deterministic'} (${operationsCount} operations).`);
   } catch (error) {
     setStatus(error.message || 'Prompt edit failed.', true);
   }
@@ -468,24 +621,26 @@ async function exportEmail() {
   setStatus('Exporting inlined HTML...');
 
   try {
-    const payload = {
-      html: editor.getHtml(),
-      css: editor.getCss(),
-      options: { tableSafe: true },
-    };
+    await runWithProgress('Exporting', 'Inlining CSS and saving HTML', async () => {
+      const payload = {
+        html: editor.getHtml(),
+        css: editor.getCss(),
+        options: { tableSafe: true },
+      };
 
-    const response = await fetch('/api/export-email-save', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      const response = await fetch('/api/export-email-save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.error?.message || 'Export failed');
+      }
+
+      setStatus(`Export complete. Saved: ${data.path || 'Downloads folder'}`);
     });
-
-    const data = await response.json();
-    if (!response.ok) {
-      throw new Error(data?.error?.message || 'Export failed');
-    }
-
-    setStatus(`Export complete. Saved: ${data.path || 'Downloads folder'}`);
   } catch (error) {
     setStatus(error.message || 'Export failed.', true);
   }

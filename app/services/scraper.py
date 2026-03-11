@@ -80,7 +80,7 @@ def _default_theme(url: str) -> dict[str, Any]:
             "padding": "12px 20px",
             "border": "1px solid #0A84FF",
         },
-        "sourceMeta": {"url": url, "engine": "default", "warnings": ["Using fallback theme."]},
+        "sourceMeta": {"url": url, "engine": "default", "warnings": ["Using fallback theme."], "logoUrl": None},
     }
 
 
@@ -137,6 +137,7 @@ def _extract_static_signals(url: str, timeout_s: int = 12) -> dict[str, Any]:
     tokens: list[dict[str, str]] = []
     buttons: list[dict[str, str]] = []
     meta_colors: list[str] = []
+    logo_candidates: list[str] = []
 
     style_tags = "\n".join(style.get_text(" ", strip=True) for style in soup.find_all("style"))
     c, f, t = _extract_hex_and_fonts_from_css(style_tags)
@@ -186,6 +187,33 @@ def _extract_static_signals(url: str, timeout_s: int = 12) -> dict[str, Any]:
     if icon and icon.get("href"):
         favicon = urljoin(url, icon["href"])
 
+    logo_selectors = [
+        "img[id*='logo' i]",
+        "img[class*='logo' i]",
+        "img[alt*='logo' i]",
+        "img[aria-label*='logo' i]",
+        "header img",
+        "nav img",
+    ]
+    for selector in logo_selectors:
+        for img in soup.select(selector)[:4]:
+            src = (img.get("src") or img.get("data-src") or "").strip()
+            if src:
+                logo_candidates.append(urljoin(url, src))
+
+    og_image = soup.select_one('meta[property="og:image"], meta[name="og:image"]')
+    if og_image:
+        og_value = (og_image.get("content") or "").strip()
+        if og_value:
+            logo_candidates.append(urljoin(url, og_value))
+    if favicon:
+        logo_candidates.append(favicon)
+
+    deduped_logos: list[str] = []
+    for candidate in logo_candidates:
+        if candidate and candidate not in deduped_logos:
+            deduped_logos.append(candidate)
+
     return {
         "engine": "requests_bs4",
         "colors": colors,
@@ -194,6 +222,8 @@ def _extract_static_signals(url: str, timeout_s: int = 12) -> dict[str, Any]:
         "buttons": buttons,
         "meta_colors": meta_colors,
         "favicon": favicon,
+        "logo_candidates": deduped_logos,
+        "logo_url": deduped_logos[0] if deduped_logos else None,
     }
 
 
@@ -203,6 +233,7 @@ def _merge_signals(headed: dict[str, Any] | None, static: dict[str, Any] | None)
     buttons: list[dict[str, str]] = []
     tokens: list[dict[str, str]] = []
     meta_colors: list[str] = []
+    logos: list[str] = []
 
     for source in [headed, static]:
         if not source:
@@ -212,6 +243,15 @@ def _merge_signals(headed: dict[str, Any] | None, static: dict[str, Any] | None)
         buttons.extend(source.get("buttons", []))
         tokens.extend(source.get("tokens", []))
         meta_colors.extend(source.get("meta_colors", []))
+        logos.extend(source.get("logo_candidates", []))
+        logo_url = source.get("logo_url")
+        if isinstance(logo_url, str) and logo_url:
+            logos.append(logo_url)
+
+    deduped_logos: list[str] = []
+    for logo in logos:
+        if isinstance(logo, str) and logo and logo not in deduped_logos:
+            deduped_logos.append(logo)
 
     return {
         "colors": colors,
@@ -219,6 +259,7 @@ def _merge_signals(headed: dict[str, Any] | None, static: dict[str, Any] | None)
         "buttons": buttons,
         "tokens": tokens,
         "meta_colors": meta_colors,
+        "logos": deduped_logos,
     }
 
 
@@ -248,6 +289,9 @@ def _build_base_theme(url: str, raw_signals: dict[str, Any]) -> dict[str, Any]:
         if len(ranked) > 1:
             secondary_button = ranked[1]
 
+    logos = [logo for logo in raw_signals.get("logos", []) if isinstance(logo, str)]
+    logo_url = logos[0] if logos else None
+
     return {
         "palette": {
             "primary": primary,
@@ -276,7 +320,7 @@ def _build_base_theme(url: str, raw_signals: dict[str, Any]) -> dict[str, Any]:
             "border": f"1px solid {primary}",
             **(secondary_button or {}),
         },
-        "sourceMeta": {"url": url, "engine": "deterministic", "warnings": []},
+        "sourceMeta": {"url": url, "engine": "deterministic", "warnings": [], "logoUrl": logo_url},
     }
 
 
@@ -323,11 +367,11 @@ def _compose_result(
         return {
             "theme": theme,
             "confidence": 0.2,
-            "evidence": {"colors": [], "fonts": [], "buttons": [], "tokens": []},
+            "evidence": {"colors": [], "fonts": [], "buttons": [], "tokens": [], "logos": []},
             "engine_chain": ["default"],
             "warnings": warnings,
             "meta": theme["sourceMeta"],
-            "raw_signals": {"colors": [], "fonts": [], "buttons": [], "tokens": [], "meta_colors": []},
+            "raw_signals": {"colors": [], "fonts": [], "buttons": [], "tokens": [], "meta_colors": [], "logos": []},
         }
 
     raw_signals = _merge_signals(headed_data, static_data)
@@ -343,11 +387,18 @@ def _compose_result(
         engine_chain = [*engine_chain, "ai_refiner"]
     warnings.extend(ai_refined.get("warnings", []))
 
+    existing_meta = final_theme.get("sourceMeta", {}) if isinstance(final_theme.get("sourceMeta"), dict) else {}
+    logo_url = existing_meta.get("logoUrl")
+    if not isinstance(logo_url, str) or not logo_url:
+        logos = raw_signals.get("logos", [])
+        logo_url = logos[0] if isinstance(logos, list) and logos else None
+
     final_theme["sourceMeta"] = {
         "url": url,
         "engine": engine_chain[-1] if engine_chain else "deterministic",
         "warnings": warnings,
         "aiProvider": ai_provider,
+        "logoUrl": logo_url,
     }
 
     evidence = {
@@ -355,6 +406,7 @@ def _compose_result(
         "fonts": _top_values([_normalize_font(str(f)) for f in raw_signals.get("fonts", [])], 6),
         "buttons": raw_signals.get("buttons", [])[:4],
         "tokens": raw_signals.get("tokens", [])[:10],
+        "logos": raw_signals.get("logos", [])[:5],
     }
 
     return {

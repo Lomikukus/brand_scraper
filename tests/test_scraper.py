@@ -2,7 +2,13 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.scraper import ScrapeFailure, capture_scrape_session, scrape_session_status, scrape_styles
+from app.services.scraper import (
+    ScrapeFailure,
+    _extract_static_signals,
+    capture_scrape_session,
+    scrape_session_status,
+    scrape_styles,
+)
 
 
 
@@ -141,3 +147,32 @@ def test_capture_scrape_session(monkeypatch):
     result = capture_scrape_session("sess-1")
     assert result["interaction_completed"] is True
     assert "theme" in result
+
+
+def test_extract_static_signals_logo_priority(monkeypatch):
+    html = """
+    <html>
+      <head>
+        <meta property="og:image" content="/og-brand.png" />
+        <link rel="icon" href="/favicon.ico" />
+      </head>
+      <body>
+        <header><img src="/header-logo.png" alt="Company logo" /></header>
+      </body>
+    </html>
+    """
+
+    class FakeResp:
+        def __init__(self, text: str, status_code: int = 200):
+            self.text = text
+            self.status_code = status_code
+
+    def fake_get(url, timeout=12, headers=None):
+        if url.endswith(".css"):
+            return FakeResp("")
+        return FakeResp(html)
+
+    monkeypatch.setattr("app.services.scraper.requests.get", fake_get)
+    signals = _extract_static_signals("https://example.com")
+    assert signals["logo_url"] == "https://example.com/header-logo.png"
+    assert "https://example.com/og-brand.png" in signals["logo_candidates"]

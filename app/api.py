@@ -32,10 +32,15 @@ def _format_scrape_result(result: dict) -> dict:
         "warnings": result.get("warnings", []),
         "theme": theme,
         "confidence": result.get("confidence", 0.0),
-        "evidence": result.get("evidence", {"colors": [], "fonts": [], "buttons": [], "tokens": []}),
+        "evidence": result.get("evidence", {"colors": [], "fonts": [], "buttons": [], "tokens": [], "logos": []}),
         "engine_chain": result.get("engine_chain", []),
         "raw_signals": result.get("raw_signals", {}),
         "interaction_completed": result.get("interaction_completed", False),
+        "logo_url": (
+            theme.get("sourceMeta", {}).get("logoUrl")
+            if isinstance(theme.get("sourceMeta"), dict)
+            else None
+        ),
     }
 
 

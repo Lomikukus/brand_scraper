@@ -147,7 +147,34 @@ class SessionWorker:
             }
           } catch(e) {}
 
-          return { colors, fonts, buttons, tokens };
+          const logoCandidates = [];
+          const pushLogo = (src) => {
+            if (!src) return;
+            try {
+              const absolute = new URL(src, document.baseURI).href;
+              if (!logoCandidates.includes(absolute)) logoCandidates.push(absolute);
+            } catch (_e) {}
+          };
+
+          const logoSelectors = [
+            "img[id*='logo' i]",
+            "img[class*='logo' i]",
+            "img[alt*='logo' i]",
+            "img[aria-label*='logo' i]",
+            "header img",
+            "nav img"
+          ];
+          logoSelectors.forEach((selector) => {
+            const imgs = Array.from(document.querySelectorAll(selector)).slice(0, 4);
+            imgs.forEach((img) => pushLogo(img.getAttribute('src') || img.getAttribute('data-src')));
+          });
+
+          const ogImage = document.querySelector("meta[property='og:image'], meta[name='og:image']");
+          if (ogImage) pushLogo(ogImage.getAttribute('content'));
+          const favicon = document.querySelector("link[rel='icon'], link[rel='shortcut icon']");
+          if (favicon) pushLogo(favicon.getAttribute('href'));
+
+          return { colors, fonts, buttons, tokens, logoCandidates };
         }
         """
         result = self._page.evaluate(script)
@@ -162,6 +189,8 @@ class SessionWorker:
             "tokens": result.get("tokens", []),
             "meta_colors": [],
             "favicon": None,
+            "logo_candidates": result.get("logoCandidates", []),
+            "logo_url": (result.get("logoCandidates") or [None])[0],
             "page_url": self._page.url if self._page is not None else self.url,
         }
 

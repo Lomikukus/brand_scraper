@@ -7,7 +7,7 @@ from app.services.exporter import export_email_html, save_export_to_downloads
 
 
 def test_export_email_returns_inlined_html():
-    html = '<p class="x">Hello</p>'
+    html = '<p class="x">Hello</p><a class="button" href="#">CTA</a>'
     css = '.x { color: #123456; font-size: 16px; }'
 
     result = export_email_html(html, css)
@@ -16,6 +16,7 @@ def test_export_email_returns_inlined_html():
     assert result["filename"].endswith(".html")
     assert "style=\"" in inlined
     assert "<style" not in inlined
+    assert ('text-align: center' in inlined) or ('align="center"' in inlined)
 
 
 
