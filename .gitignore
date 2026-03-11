@@ -10,4 +10,4 @@ release/
 playwright-browsers/
 playwright-browsers.tar.gz
 .env
-./scrape_storage/*
+.scrape_storage/*
